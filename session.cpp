@@ -11,6 +11,7 @@
 #include "session.h"
 #include "gui.h"
 #include "util.h"
+#include "camo_multi.h"
 
 /* ============ 与 exclude_dll.c 一致的协议 ============ */
 #define DLL_STATUS_MAGIC 0x4553444CUL
@@ -19,6 +20,8 @@ typedef struct {
 } DllStatus;
 
 static Config* g_cfg = NULL;
+static HANDLE g_scanStop = NULL;
+static HANDLE g_scanThread = NULL;
 
 /* ============ 小工具 ============ */
 static bool TargetIs32Bit(DWORD pid) {
@@ -178,7 +181,7 @@ static BOOL InjectSetScreenshot(DWORD pid, BOOL disable) {
 }
 
 /* ============ 会话注册表 ============ */
-struct WinEntry { HWND hwnd; std::wstring title; BOOL minimized; BOOL visible; LONG_PTR origExStyle; };
+struct WinEntry { HWND hwnd; std::wstring title; BOOL minimized; BOOL visible; BOOL camo; LONG_PTR origExStyle; };
 struct Session {
     DWORD pid;
     std::wstring name;
@@ -251,7 +254,8 @@ static BOOL CALLBACK EnumWindowsProc(HWND hWnd, LPARAM lp) {
         }
         wchar_t title[512]; GetWindowTextW(hWnd, title, 512);
         WinEntry we; we.hwnd = hWnd; we.title = title;
-        we.minimized = IsIconic(hWnd); we.visible = IsWindowVisible(hWnd); we.origExStyle = 0;
+        we.minimized = IsIconic(hWnd); we.visible = IsWindowVisible(hWnd);
+        we.camo = CamoMultiIsActive(hWnd); we.origExStyle = 0;
         found->windows.push_back(we);
     } else if (ctx->windows) {
         WinEntry we;
@@ -260,6 +264,7 @@ static BOOL CALLBACK EnumWindowsProc(HWND hWnd, LPARAM lp) {
         we.title = title;
         we.minimized = IsIconic(hWnd);
         we.visible = IsWindowVisible(hWnd);
+        we.camo = CamoMultiIsActive(hWnd);
         we.origExStyle = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
         ctx->windows->push_back(we);
     }
@@ -316,7 +321,8 @@ void SessionPushSnapshot(void) {
             j += L"{\"hwnd\":\"" + std::to_wstring((unsigned long long)w.hwnd) + L"\"";
             j += L",\"title\":\"" + JsonEscape(w.title) + L"\"";
             j += L",\"minimized\":" + std::wstring(w.minimized ? L"true" : L"false");
-            j += L",\"visible\":" + std::wstring(w.visible ? L"true" : L"false") + L"}";
+            j += L",\"visible\":" + std::wstring(w.visible ? L"true" : L"false");
+            j += L",\"camo\":" + std::wstring(w.camo ? L"true" : L"false") + L"}";
         }
         j += L"]}";
     }
@@ -580,6 +586,26 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         return;
     }
 
+    if (cmd == L"toggleCamo") {
+        std::wstring hwndStr = GetStr(json, L"hwnd");
+        HWND hWnd = (HWND)(UINT_PTR)wcstoull(hwndStr.c_str(), NULL, 10);
+        if (!hWnd || !IsWindow(hWnd)) {
+            Post(L"{\"event\":\"error\",\"message\":\"窗口已关闭\"}");
+            return;
+        }
+        if (CamoMultiIsActive(hWnd)) {
+            CamoMultiDisable(hWnd);
+            LogInfo(L"关闭迷彩 HWND=%llu", (unsigned long long)hWnd);
+        } else {
+            if (g_cfg && CamoMultiEnable(hWnd, g_cfg))
+                LogInfo(L"开启迷彩 HWND=%llu", (unsigned long long)hWnd);
+            else
+                Post(L"{\"event\":\"error\",\"message\":\"迷彩未能生效（窗口可能受保护）\"}");
+        }
+        SessionPushSnapshot();
+        return;
+    }
+
     if (cmd == L"getConfig") {
         Post(ConfigJson());
         return;
@@ -603,8 +629,9 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         BOOL saved = ConfigSave(cfgPath, g_cfg);
         if (!saved) { Post(L"{\"event\":\"error\",\"message\":\"配置写入失败\"}"); return; }
 
-        // 热加载生效：前端窗口防截图随开关切换
+        // 热加载生效：前端窗口与迷彩着色层防截图随开关切换
         GuiSetCaptureExcluded((BOOL)g_cfg->webview_protect);
+        CamoMultiSetCaptureExcluded((BOOL)g_cfg->webview_protect);
 
         // 对现有会话按新的默认防截图状态刷新
         for (size_t i = 0; i < g_sessions.size(); ++i) {
@@ -634,15 +661,74 @@ void SessionHandleCommand(const wchar_t* jsonText) {
     }
 }
 
+/* ============ 后台前台扫描 + 快捷注入 ============ */
+static bool IsInQuickList(const wchar_t* exeLower) {
+    if (!g_cfg) return false;
+    for (int i = 0; i < g_cfg->quick_count; ++i)
+        if (_wcsicmp(g_cfg->quick[i], exeLower) == 0) return true;
+    return false;
+}
+
+static DWORD WINAPI ScanThread(LPVOID) {
+    DWORD lastPid = 0;
+    for (;;) {
+        if (WaitForSingleObject(g_scanStop, 500) != WAIT_TIMEOUT) break;
+        HWND fg = GetForegroundWindow();
+        if (!fg || !IsWindow(fg)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(fg, &pid);
+        if (!pid || pid == GetCurrentProcessId() || pid == lastPid) continue;
+        lastPid = pid;
+        if (FindSession(pid)) continue;                 // 已有会话
+        wchar_t exe[MAX_NAME_LEN] = {0};
+        if (!ConfigGetExeName(pid, exe, MAX_NAME_LEN)) continue;
+        if (!IsInQuickList(exe)) continue;              // 不在快捷名单
+        if (g_cfg && ConfigProcessIsWhitelisted(g_cfg, exe)) continue;
+
+        LogInfo(L"快捷名单命中：%ls（PID %lu），自动注入", exe, pid);
+        if (!InjectEnsurePid(pid)) continue;
+
+        Session s; ZeroMemory(&s, sizeof(Session));
+        s.pid = pid; s.injected = TRUE; s.name = exe;
+        s.screenshotOn = (g_cfg && g_cfg->default_block_screenshot)
+                         ? InjectSetScreenshot(pid, TRUE) : FALSE;
+        s.windows = CollectWindows(pid);
+        s.taskbarHidden = (g_cfg && g_cfg->default_hide_taskbar) ? TRUE : FALSE;
+        for (size_t k = 0; k < s.windows.size(); ++k) {
+            s.windows[k].origExStyle = GetWindowLongPtrW(s.windows[k].hwnd, GWL_EXSTYLE);
+            if (s.taskbarHidden) HideTaskbarForWindow(s.windows[k].hwnd, TRUE, s.windows[k].origExStyle);
+        }
+        g_sessions.push_back(s);
+        LogInfo(L"快捷注入已建立会话：%ls（PID %lu）", exe, pid);
+        SessionPushSnapshot();
+    }
+    return 0;
+}
+
 void SessionOnGuiReady(void) {
-    if (g_cfg && g_cfg->webview_protect) GuiSetCaptureExcluded(TRUE);
+    if (g_cfg && g_cfg->webview_protect) {
+        GuiSetCaptureExcluded(TRUE);
+        CamoMultiSetCaptureExcluded(TRUE);
+    }
     Post(ConfigJson());
     SessionPushSnapshot();
 }
 
-void SessionInit(Config* cfg) { g_cfg = cfg; }
+void SessionInit(Config* cfg) {
+    g_cfg = cfg;
+    g_scanStop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (g_scanStop) g_scanThread = CreateThread(NULL, 0, ScanThread, NULL, 0, NULL);
+}
 
 void SessionShutdown(void) {
+    CamoMultiShutdown();
+    if (g_scanStop) SetEvent(g_scanStop);
+    if (g_scanThread) {
+        WaitForSingleObject(g_scanThread, 1500);
+        CloseHandle(g_scanThread);
+        g_scanThread = NULL;
+    }
+    if (g_scanStop) { CloseHandle(g_scanStop); g_scanStop = NULL; }
     for (size_t i = 0; i < g_sessions.size(); ++i) {
         Session& s = g_sessions[i];
         if (s.taskbarHidden)

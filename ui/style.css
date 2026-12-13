@@ -32,6 +32,8 @@ button.primary:hover{background:#245cd0}
 .cfg-grid input[type=number],.cfg-grid input[type=text]{padding:6px 8px;border:1px solid var(--line);border-radius:6px;font:inherit;font-size:13px}
 .cfg-grid input[type=number]{width:90px}
 button.toggle-shot{padding:4px 10px;font-size:12px}
+button.toggle-camo{padding:3px 9px;font-size:11px;border-color:#c9b8e8;color:#6b46a8}
+button.toggle-camo.active{background:#f3ecfb;border-color:#c9b8e8}
 button.accent{background:#1a9d5c;color:#fff;border-color:#1a9d5c}
 button.accent:hover{background:#168550}
 button.danger{color:#c0392b;border-color:#e6c4bf;padding:4px 10px;font-size:12px}

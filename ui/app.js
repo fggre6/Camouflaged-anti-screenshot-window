@@ -108,7 +108,8 @@
             '<button data-act="maximize" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">最大化</button>' +
             '<button data-act="minimize" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">最小化</button>' +
             '<button data-act="hide" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">隐藏</button>' +
-            '<button data-act="show" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">显示</button></div>';
+            '<button data-act="show" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">显示</button>' +
+            '<button class="toggle-camo ' + (w.camo ? 'active' : '') + '" data-camo="' + esc(w.hwnd) + '">' + (w.camo ? '关闭迷彩' : '开启迷彩') + '</button></div>';
         });
         html += '</div>';
       }
@@ -126,6 +127,11 @@
       b.addEventListener('click', function () {
         var pid = parseInt(b.getAttribute('data-shot'), 10);
         post({ cmd: 'toggleScreenshot', pid: pid });
+      });
+    });
+    Array.prototype.forEach.call(sessionList.querySelectorAll('[data-camo]'), function (b) {
+      b.addEventListener('click', function () {
+        post({ cmd: 'toggleCamo', hwnd: b.getAttribute('data-camo') });
       });
     });
     // 窗口控制按钮：还原并切换 / 最大化 / 最小化 / 隐藏
