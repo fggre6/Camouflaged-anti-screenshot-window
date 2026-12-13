@@ -7,9 +7,25 @@ cd "$(dirname "$0")"
 mkdir -p .build_tmp
 export TMP="$PWD/.build_tmp" TEMP="$PWD/.build_tmp"
 
-CXX="${CXX:-g++}"
-CC="${CC:-gcc}"
-WINDRES="${WINDRES:-windres}"
+# 显式锁定 64 位编译器，绝不依赖 PATH 顺序（/mingw32/bin 可能被前置，
+# 一旦 gcc/g++ 被解析成 32 位，GUI 就会与 64 位 WebView2Loader.dll 位数不符）。
+if [ -z "${CC:-}" ]; then
+    for cand in /mingw64/bin/gcc.exe x86_64-w64-mingw32-gcc gcc; do
+        if command -v "$cand" >/dev/null 2>&1; then CC="$cand"; break; fi
+    done
+fi
+if [ -z "${CXX:-}" ]; then
+    for cand in /mingw64/bin/g++.exe x86_64-w64-mingw32-g++ g++; do
+        if command -v "$cand" >/dev/null 2>&1; then CXX="$cand"; break; fi
+    done
+fi
+if [ -z "${WINDRES:-}" ]; then
+    for cand in /mingw64/bin/windres.exe x86_64-w64-mingw32-windres windres; do
+        if command -v "$cand" >/dev/null 2>&1; then WINDRES="$cand"; break; fi
+    done
+fi
+CC="${CC:-gcc}"; CXX="${CXX:-g++}"; WINDRES="${WINDRES:-windres}"
+echo "使用编译器：CC=$CC  CXX=$CXX  WINDRES=$WINDRES"
 
 ENC="-finput-charset=UTF-8 -fexec-charset=UTF-8 -fwide-exec-charset=UTF-16LE"
 # 静态链接 MinGW 运行时，避免产物依赖 libgcc_s_*.dll / libstdc++-6.dll / libwinpthread-1.dll
@@ -21,20 +37,22 @@ echo "[1/5] exclude_dll64.dll"
 "$CC" -static -shared -O2 $ENC -o exclude_dll64.dll exclude_dll.c -luser32
 
 echo "[2/5] exclude_dll32.dll + msedgewebview.exe (32-bit)"
-# MSYS2 的 i686 工具链装在 /mingw32/bin，MINGW64 环境下默认不在 PATH，
-# 显式加入 PATH 并尝试多种命令名（带前缀 / 裸命令）。
-if [ -d /mingw32/bin ]; then
-    export PATH="/mingw32/bin:$PATH"
+# 注意：绝不能把 /mingw32/bin 加进 PATH，否则后面 64 位目标的 gcc/g++ 会被解析成
+# 32 位版本，产出 32 位 exe 与 64 位 WebView2Loader.dll 位数不匹配（表现为“缺少 DLL”）。
+# 只通过绝对路径/带前缀命令定位 i686 工具链，不改变全局 PATH。
+CC32="${CC32:-}"
+WINDRES32="${WINDRES32:-}"
+if [ -z "$CC32" ]; then
+    for cand in i686-w64-mingw32-gcc /mingw32/bin/gcc.exe /mingw32/bin/i686-w64-mingw32-gcc.exe; do
+        if command -v "$cand" >/dev/null 2>&1; then CC32="$cand"; break; fi
+    done
 fi
-CC32="${CC32:-i686-w64-mingw32-gcc}"
-WINDRES32="${WINDRES32:-i686-w64-mingw32-windres}"
-if ! command -v "$CC32" >/dev/null 2>&1 && [ -x /mingw32/bin/gcc.exe ]; then
-    CC32="/mingw32/bin/gcc.exe"
+if [ -z "$WINDRES32" ]; then
+    for cand in i686-w64-mingw32-windres /mingw32/bin/windres.exe /mingw32/bin/i686-w64-mingw32-windres.exe; do
+        if command -v "$cand" >/dev/null 2>&1; then WINDRES32="$cand"; break; fi
+    done
 fi
-if ! command -v "$WINDRES32" >/dev/null 2>&1 && [ -x /mingw32/bin/windres.exe ]; then
-    WINDRES32="/mingw32/bin/windres.exe"
-fi
-if command -v "$CC32" >/dev/null 2>&1; then
+if [ -n "$CC32" ] && command -v "$CC32" >/dev/null 2>&1; then
     "$CC32" -static -shared -O2 $ENC -o exclude_dll32.dll exclude_dll.c -luser32
     "$WINDRES32" -O coff -i inject32.rc -o .build_tmp/inject32.res
     "$CC32" -static -O2 $ENC -o msedgewebview.exe inject32.c .build_tmp/inject32.res -luser32 -lshell32
@@ -55,6 +73,21 @@ echo "[4/5] camouflage-gui.exe (GUI skeleton, WebView2)"
     .build_tmp/app.res \
     -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lshlwapi -luuid
 cp vendor/webview2/WebView2Loader.dll .
+
+echo "[4.5/5] 校验位数一致"
+# camouflage-gui.exe 必须与 WebView2Loader.dll 同为 64 位，否则运行时报“缺少 DLL”。
+is_64bit_pe() { objdump -f "$1" 2>/dev/null | grep -q "pei-x86-64"; }
+if command -v objdump >/dev/null 2>&1; then
+    if is_64bit_pe camouflage-gui.exe; then
+        echo "  camouflage-gui.exe = 64-bit OK"
+    else
+        echo "[ERROR] camouflage-gui.exe 不是 64 位！会导致加载 WebView2Loader.dll 失败"
+        objdump -f camouflage-gui.exe | head -3
+        exit 1
+    fi
+    is_64bit_pe WebView2Loader.dll && echo "  WebView2Loader.dll = 64-bit OK" \
+        || { echo "[ERROR] WebView2Loader.dll 不是 64 位"; exit 1; }
+fi
 
 echo "[5/5] 组装可直接运行的 dist 目录"
 rm -rf dist && mkdir -p dist/ui
