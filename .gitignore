@@ -1,0 +1,16 @@
+# 编译资源：32 位小熊猫 C++ IDE 及 mingw32 工具链（约 553 MB，不纳入版本控制）
+RedPanda-CPP/
+
+# 构建临时目录
+.build_tmp/
+
+# 编译产物（二进制文件）
+*.exe
+*.dll
+*.o
+*.obj
+*.a
+*.lib
+
+# 运行日志
+*.log
