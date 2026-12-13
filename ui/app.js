@@ -1,4 +1,4 @@
-// app.js — 前端与 C++ 宿主的消息桥
+// app.js — 前端与 C++ 宿主的消息桥（会话管理版）
 (function () {
   'use strict';
 
@@ -6,6 +6,9 @@
   var statusText = document.getElementById('statusText');
   var sessionList = document.getElementById('sessionList');
   var logView = document.getElementById('logView');
+  var candidates = [];       // scanProcesses 结果
+  var checked = {};          // 勾选的 pid
+  var sessions = [];         // 已注入会话
 
   function post(obj) {
     if (window.chrome && window.chrome.webview) {
@@ -14,65 +17,123 @@
       appendLog('[本地预览] ' + JSON.stringify(obj));
     }
   }
-
   function appendLog(line) {
     if (logView.textContent.indexOf('（点击') === 0) logView.textContent = '';
     logView.textContent += line + '\n';
     logView.scrollTop = logView.scrollHeight;
   }
-
   function setOnline(on, text) {
     statusEl.classList.toggle('online', on);
     statusText.textContent = text;
   }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
 
-  // 接收来自 C++ 的事件
   window.addEventListener('message', function (e) {
-    var data = e.data;
-    if (typeof data === 'string') { try { data = JSON.parse(data); } catch (_) { return; } }
-    if (!data || !data.event) return;
-
-    switch (data.event) {
+    var d = e.data;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { return; } }
+    if (!d || !d.event) return;
+    switch (d.event) {
       case 'ready':
-        setOnline(true, '已连接');
-        appendLog('[系统] 控制层已就绪');
+        setOnline(true, '已连接'); appendLog('[系统] 控制层已就绪');
+        post({ cmd: 'getLog' });
         break;
       case 'pong':
-        setOnline(true, '连接正常');
-        appendLog('[系统] 连接测试通过');
+        setOnline(true, '连接正常'); appendLog('[系统] 连接测试通过'); break;
+      case 'processList':
+        candidates = d.processes || [];
+        sessions = candidates.filter(function (p) { return p.injected; });
+        renderCandidates(); renderSessions();
+        appendLog('[系统] 扫描到 ' + candidates.length + ' 个候选进程');
         break;
       case 'sessions':
-        renderSessions(data.sessions || []);
-        break;
+        sessions = d.sessions || []; renderSessions(); break;
       case 'log':
-        logView.textContent = data.text || '';
-        break;
+        logView.textContent = d.text || ''; logView.scrollTop = logView.scrollHeight; break;
       case 'error':
-        appendLog('[错误] ' + (data.message || '未知错误'));
-        break;
+        appendLog('[错误] ' + (d.message || '未知错误')); break;
     }
   });
 
-  function renderSessions(list) {
-    if (!list.length) {
-      sessionList.innerHTML = '<div class="empty"><div class="empty-icon"></div>' +
-        '<p>暂无被管控的窗口</p><span>点击“扫描进程”选择要注入的程序</span></div>';
+  function renderCandidates() {
+    var host = document.getElementById('candidateList');
+    if (!candidates.length) { host.innerHTML = '<div class="empty-inline">未扫描到候选进程</div>'; return; }
+    var html = '<table class="tbl"><thead><tr><th></th><th>PID</th><th>进程</th><th>窗口数</th><th>状态</th></tr></thead><tbody>';
+    candidates.forEach(function (p) {
+      var isChecked = checked[p.pid] ? 'checked' : '';
+      var tag = p.injected ? '<span class="tag on">已注入</span>' : '<span class="tag">未注入</span>';
+      html += '<tr><td><input type="checkbox" data-pid="' + p.pid + '" ' + isChecked + ' ' + (p.injected ? 'disabled' : '') + '></td>' +
+        '<td>' + p.pid + '</td><td>' + esc(p.name) + '</td><td>' + p.windows + '</td><td>' + tag + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    host.innerHTML = html;
+    Array.prototype.forEach.call(host.querySelectorAll('input[type=checkbox]'), function (cb) {
+      cb.addEventListener('change', function () {
+        var pid = parseInt(cb.getAttribute('data-pid'), 10);
+        if (cb.checked) checked[pid] = true; else delete checked[pid];
+      });
+    });
+  }
+
+  function renderSessions() {
+    if (!sessions.length) {
+      sessionList.innerHTML = '<div class="empty"><div class="empty-icon"></div><p>暂无被管控的窗口</p><span>在候选进程里勾选后点击“注入选中”</span></div>';
       return;
     }
-    // 骨架阶段：仅展示结构，后续接入真实会话数据
-    sessionList.innerHTML = list.map(function (s) {
-      return '<div class="session"><div class="session-title">' +
-        (s.name || ('PID ' + s.pid)) + '</div><div class="session-meta">PID ' + s.pid +
-        ' · ' + (s.windows || 0) + ' 个窗口</div></div>';
-    }).join('');
+    var html = '';
+    sessions.forEach(function (s) {
+      html += '<div class="session"><div class="session-head">' +
+        '<div><div class="session-title">' + esc(s.name) + '</div>' +
+        '<div class="session-meta">PID ' + s.pid + ' · ' + (s.windows ? s.windows.length : 0) + ' 个窗口</div></div>' +
+        '<div class="session-flags">' +
+        '<span class="tag ' + (s.screenshot ? 'on' : '') + '">防截图' + (s.screenshot ? '开' : '关') + '</span> ' +
+        '<span class="tag ' + (s.taskbarHidden ? 'on' : '') + '">任务栏隐藏</span> ' +
+        '<button class="danger" data-remove="' + s.pid + '">移除</button></div></div>';
+      if (s.windows && s.windows.length) {
+        html += '<div class="windows">';
+        s.windows.forEach(function (w) {
+          var state = w.minimized ? '最小化' : (w.visible ? '显示中' : '隐藏');
+          html += '<div class="window-row"><span class="win-title" title="' + esc(w.title) + '">' + esc(w.title) + '</span>' +
+            '<span class="win-state">' + state + '</span>' +
+            '<button data-act="restore" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">还原并切换</button>' +
+            '<button data-act="maximize" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">最大化</button>' +
+            '<button data-act="minimize" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">最小化</button>' +
+            '<button data-act="hide" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">隐藏</button></div>';
+        });
+        html += '</div>';
+      }
+      html += '</div>';
+    });
+    sessionList.innerHTML = html;
+
+    Array.prototype.forEach.call(sessionList.querySelectorAll('[data-remove]'), function (b) {
+      b.addEventListener('click', function () {
+        var pid = parseInt(b.getAttribute('data-remove'), 10);
+        post({ cmd: 'removeTarget', pid: pid });
+      });
+    });
+    // 窗口控制按钮：暂未实现的命令先提示，后续任务接入
+    Array.prototype.forEach.call(sessionList.querySelectorAll('button[data-act]'), function (b) {
+      b.addEventListener('click', function () {
+        appendLog('[提示] 窗口控制将在下一步接入');
+      });
+    });
   }
 
   document.getElementById('btnPing').addEventListener('click', function () {
-    setOnline(false, '测试中…');
-    post({ cmd: 'ping' });
+    setOnline(false, '测试中…'); post({ cmd: 'ping' });
   });
   document.getElementById('btnScan').addEventListener('click', function () {
-    post({ cmd: 'scanProcesses' });
+    setOnline(false, '扫描中…'); post({ cmd: 'scanProcesses' });
+  });
+  document.getElementById('btnInject').addEventListener('click', function () {
+    var pids = Object.keys(checked).map(function (k) { return parseInt(k, 10); });
+    if (!pids.length) { appendLog('[提示] 请先勾选候选进程'); return; }
+    post({ cmd: 'injectTargets', pids: pids });
+    appendLog('[系统] 请求注入 ' + pids.length + ' 个进程');
   });
   document.getElementById('btnLog').addEventListener('click', function () {
     post({ cmd: 'getLog' });

@@ -6,6 +6,7 @@
 #define _UNICODE
 #define UNICODE
 #include "gui.h"
+#include "session.h"
 #include <windows.h>
 #include <objbase.h>
 #include <shlwapi.h>
@@ -24,9 +25,16 @@ static void GuiLog(const wchar_t* level, const wchar_t* msg) {
 }
 void GuiSetLogSink(GuiLogFn fn) { g_log = fn; }
 
+static ICoreWebView2*           g_webview = NULL;
+static std::vector<std::wstring> g_pendingMsgs;  // WebView2 就绪前缓存的 JSON
+
 void GuiPostJson(const wchar_t* json) {
-    // 由后续会话管理器接入；骨架阶段仅记录。
-    (void)json;
+    if (!json) return;
+    if (g_webview) {
+        g_webview->PostWebMessageAsJson(json);
+    } else {
+        g_pendingMsgs.push_back(json);   // WebView2 就绪前缓存
+    }
 }
 
 /* ---------------- WebView2 动态加载 ---------------- */
@@ -38,9 +46,7 @@ static HMODULE                  g_loader = NULL;
 static PFN_CreateEnv            g_createEnv = NULL;
 static ICoreWebView2Environment* g_env = NULL;
 static ICoreWebView2Controller*  g_controller = NULL;
-static ICoreWebView2*            g_webview = NULL;
 static HWND                      g_hwnd = NULL;
-static std::vector<std::wstring> g_pendingMsgs;  // WebView2 就绪前缓存的 JSON
 
 static bool LoadWebView2Loader() {
     wchar_t path[MAX_PATH];
@@ -98,12 +104,7 @@ public:
     STDMETHODIMP Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) override {
         LPWSTR json = NULL;
         if (args && SUCCEEDED(args->TryGetWebMessageAsString(&json)) && json) {
-            // 骨架阶段：回一条 pong，证明消息桥双向可用。
-            std::wstring req(json);
-            if (req.find(L"\"cmd\":\"ping\"") != std::wstring::npos ||
-                req.find(L"\"cmd\": \"ping\"") != std::wstring::npos) {
-                g_webview->PostWebMessageAsJson(L"{\"event\":\"pong\",\"ok\":true}");
-            }
+            SessionHandleCommand(json);   // 所有命令交给会话管理器分发
             CoTaskMemFree(json);
         }
         return S_OK;
@@ -169,6 +170,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE:
         DestroyWindow(h); return 0;
     case WM_DESTROY:
+        SessionShutdown();
         if (g_controller) { g_controller->Release(); g_controller = NULL; }
         if (g_env) { g_env->Release(); g_env = NULL; }
         if (g_loader) { FreeLibrary(g_loader); g_loader = NULL; }

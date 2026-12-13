@@ -1,0 +1,20 @@
+// session.h — 多进程会话注册表 / 进程扫描 / 命令分发
+#ifndef SESSION_H
+#define SESSION_H
+
+#include <windows.h>
+#include "config.h"
+
+/* 初始化会话管理器（在 GUI 消息循环前调用）。 */
+void SessionInit(Config* cfg);
+
+/* 处理前端发来的 JSON 命令（在 UI 线程调用）。 */
+void SessionHandleCommand(const wchar_t* json);
+
+/* 主动推送当前会话快照给前端。 */
+void SessionPushSnapshot(void);
+
+/* 退出时恢复所有会话（任务栏图标等）。 */
+void SessionShutdown(void);
+
+#endif

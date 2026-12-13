@@ -18,17 +18,25 @@
 <main>
   <section class="panel">
     <div class="panel-head">
-      <h2>已注入程序</h2>
+      <h2>候选进程</h2>
       <div class="actions">
         <button id="btnScan" class="primary">扫描进程</button>
+        <button id="btnInject" class="accent">注入选中</button>
         <button id="btnPing">测试连接</button>
       </div>
     </div>
+    <div id="candidateList" class="list">
+      <div class="empty-inline">点击“扫描进程”加载候选程序</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>已注入程序</h2></div>
     <div id="sessionList" class="list">
       <div class="empty" id="emptyHint">
         <div class="empty-icon"></div>
         <p>暂无被管控的窗口</p>
-        <span>点击“扫描进程”选择要注入的程序</span>
+        <span>在候选进程里勾选后点击“注入选中”</span>
       </div>
     </div>
   </section>

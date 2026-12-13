@@ -99,7 +99,7 @@ BOOL ConfigParseHotkey(const wchar_t* text, HotkeyDef* out) {
     for (wchar_t* p = buf; *p; p++) *p = (wchar_t)towupper(*p);
 
     UINT mods = 0;
-    wchar_t* ctx = NULL;
+    wchar_t* ctx = buf;              /* 从头开始切分；结束TokNext 会把 ctx 置 NULL */
     wchar_t* tok = TokNext(&ctx, L"+");
     wchar_t* lastKey = NULL;
 
@@ -229,7 +229,7 @@ static void SetWhitelist(Config* cfg, const wchar_t* value) {
     wcsncpy(buf, value, 1023);
     buf[1023] = 0;
 
-    wchar_t* ctx = NULL;
+    wchar_t* ctx = buf;              /* 从头开始切分 */
     wchar_t* tok = TokNext(&ctx, L",");
     while (tok && cfg->whitelist_count < MAX_WHITELIST) {
         Trim(tok);

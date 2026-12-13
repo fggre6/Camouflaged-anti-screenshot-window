@@ -112,7 +112,7 @@ echo.
 rem ===== 5/5 GUI skeleton (WebView2, optional) =====
 if exist "%BIN_GPP%" (
     echo [5/5] Building camouflage-gui.exe ...
-    "%BIN_GPP%" -O2 -std=c++17 -mwindows %ENC% -Ivendor/webview2 -o camouflage-gui.exe cmd_tool_gui.cpp gui.cpp util.c config.c camouflage.c "%TMP%\app.res" -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lshlwapi -luuid
+    "%BIN_GPP%" -O2 -std=c++17 -mwindows %ENC% -Ivendor/webview2 -o camouflage-gui.exe cmd_tool_gui.cpp gui.cpp session.cpp util.c config.c camouflage.c "%TMP%\app.res" -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lshlwapi -luuid
     if errorlevel 1 (
         echo [WARN] GUI build failed, console build still OK.
     ) else (

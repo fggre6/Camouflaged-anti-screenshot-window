@@ -49,7 +49,7 @@ echo "[3/5] msedgewebview2.exe (console, current working tool)"
 echo "[4/5] camouflage-gui.exe (GUI skeleton, WebView2)"
 "$CXX" -O2 -std=c++17 -mwindows $ENC $WV2INC \
     -o camouflage-gui.exe \
-    cmd_tool_gui.cpp gui.cpp util.c config.c camouflage.c \
+    cmd_tool_gui.cpp gui.cpp session.cpp util.c config.c camouflage.c \
     .build_tmp/app.res \
     -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lshlwapi -luuid
 cp vendor/webview2/WebView2Loader.dll .

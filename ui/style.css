@@ -26,3 +26,24 @@ button.primary:hover{background:#245cd0}
 .empty p{font-size:14px;color:#666}
 .empty span{font-size:12px}
 .log-view{font-family:Consolas,monospace;font-size:12px;line-height:1.6;padding:14px 18px;max-height:200px;overflow:auto;color:#444;white-space:pre-wrap;word-break:break-all}
+button.accent{background:#1a9d5c;color:#fff;border-color:#1a9d5c}
+button.accent:hover{background:#168550}
+button.danger{color:#c0392b;border-color:#e6c4bf;padding:4px 10px;font-size:12px}
+button.danger:hover{background:#fdf0ee}
+.empty-inline{padding:28px;text-align:center;color:var(--muted);font-size:13px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th,.tbl td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line)}
+.tbl th{color:var(--muted);font-weight:500;background:#fafbfc}
+.tag{display:inline-block;padding:2px 8px;border-radius:10px;background:#eef0f3;color:#7a8089;font-size:11px}
+.tag.on{background:#e3f5ec;color:#1a9d5c}
+.session{border-bottom:1px solid var(--line);padding:12px 10px}
+.session:last-child{border-bottom:0}
+.session-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.session-title{font-size:14px;font-weight:600}
+.session-meta{font-size:12px;color:var(--muted);margin-top:2px}
+.session-flags{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.windows{margin-top:10px;padding-left:12px;border-left:2px solid #eef0f3;display:flex;flex-direction:column;gap:6px}
+.window-row{display:flex;align-items:center;gap:8px;font-size:12px}
+.win-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#444}
+.win-state{color:var(--muted);min-width:44px}
+.window-row button{padding:3px 9px;font-size:11px}

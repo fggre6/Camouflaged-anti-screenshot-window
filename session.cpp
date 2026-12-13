@@ -1,0 +1,472 @@
+// session.cpp — 多进程会话注册表 / 进程扫描 / 注入 / 前端命令分发
+// 说明：注入逻辑与 cmd_tool.c 中的同名函数各自独立（GUI 版最终取代控制台版），
+//       共享的只有 exclude_dll.c 约定的命名事件与共享内存协议。
+#define WINVER 0x0A00
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <wchar.h>
+#include <stdio.h>
+#include <string>
+#include <vector>
+#include "session.h"
+#include "gui.h"
+#include "util.h"
+
+/* ============ 与 exclude_dll.c 一致的协议 ============ */
+#define DLL_STATUS_MAGIC 0x4553444CUL
+typedef struct {
+    DWORD magic, success, failed, unsupported, lastError, disabled, tick;
+} DllStatus;
+
+static Config* g_cfg = NULL;
+
+/* ============ 小工具 ============ */
+static bool TargetIs32Bit(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    BOOL wow = FALSE;
+    if (!IsWow64Process(h, &wow)) wow = FALSE;
+    CloseHandle(h);
+    return wow ? true : false;
+}
+
+static std::wstring JsonEscape(const std::wstring& s) {
+    std::wstring o;
+    o.reserve(s.size() + 8);
+    for (size_t i = 0; i < s.size(); ++i) {
+        wchar_t c = s[i];
+        switch (c) {
+        case L'"':  o += L"\\\""; break;
+        case L'\\': o += L"\\\\"; break;
+        case L'\n': o += L"\\n"; break;
+        case L'\r': o += L"\\r"; break;
+        case L'\t': o += L"\\t"; break;
+        default:
+            if ((unsigned)c < 0x20) { wchar_t b[8]; swprintf(b, 8, L"\\u%04x", (unsigned)c); o += b; }
+            else o += c;
+        }
+    }
+    return o;
+}
+
+static std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), NULL, 0);
+    if (n <= 0) return L"";
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+/* ============ 注入核心（PID 维度） ============ */
+static BOOL WaitDllReady(DWORD pid, DWORD timeoutMs) {
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\ExcludeDll_Status_%lu", pid);
+    DWORD waited = 0;
+    while (waited < timeoutMs) {
+        HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+        if (h) {
+            DllStatus* st = (DllStatus*)MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(DllStatus));
+            BOOL ready = (st && st->magic == DLL_STATUS_MAGIC);
+            if (st) UnmapViewOfFile(st);
+            CloseHandle(h);
+            if (ready) return TRUE;
+        }
+        Sleep(100);
+        waited += 100;
+    }
+    return FALSE;
+}
+
+static BOOL ReadDllStatus(DWORD pid, DllStatus* out) {
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\ExcludeDll_Status_%lu", pid);
+    HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+    if (!h) return FALSE;
+    DllStatus* st = (DllStatus*)MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(DllStatus));
+    if (!st) { CloseHandle(h); return FALSE; }
+    *out = *st;
+    UnmapViewOfFile(st);
+    CloseHandle(h);
+    return out->magic == DLL_STATUS_MAGIC;
+}
+
+static BOOL InjectDirect(DWORD pid, const wchar_t* dllPath) {
+    HANDLE hProc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_CREATE_THREAD,
+                               FALSE, pid);
+    if (!hProc) {
+        LogError(L"无法打开进程 PID=%lu，错误码 %lu（请用管理员权限运行）", pid, GetLastError());
+        return FALSE;
+    }
+    size_t pathSize = (wcslen(dllPath) + 1) * sizeof(WCHAR);
+    LPVOID pRemote = VirtualAllocEx(hProc, NULL, pathSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!pRemote) { CloseHandle(hProc); return FALSE; }
+    if (!WriteProcessMemory(hProc, pRemote, dllPath, pathSize, NULL)) {
+        VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE); CloseHandle(hProc); return FALSE;
+    }
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    FARPROC pLoad = GetProcAddress(k, "LoadLibraryW");
+    if (!pLoad) { VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE); CloseHandle(hProc); return FALSE; }
+    HANDLE hThread = CreateRemoteThread(hProc, NULL, 0, (LPTHREAD_START_ROUTINE)pLoad,
+                                        pRemote, 0, NULL);
+    if (!hThread) { VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE); CloseHandle(hProc); return FALSE; }
+    WaitForSingleObject(hThread, 8000);
+    DWORD code = 0; GetExitCodeThread(hThread, &code);
+    CloseHandle(hThread);
+    VirtualFreeEx(hProc, pRemote, 0, MEM_RELEASE);
+    CloseHandle(hProc);
+    if (code == 0) { LogError(L"PID=%lu 的 LoadLibraryW 返回 NULL", pid); return FALSE; }
+    return TRUE;
+}
+
+static BOOL InjectViaHelper(DWORD pid, const wchar_t* dllPath) {
+    wchar_t helper[MAX_PATH];
+    GetExeSibling(L"msedgewebview.exe", helper, MAX_PATH);
+    if (GetFileAttributesW(helper) == INVALID_FILE_ATTRIBUTES) {
+        LogError(L"找不到 32 位注入助手 msedgewebview.exe");
+        return FALSE;
+    }
+    wchar_t cmd[MAX_PATH * 3];
+    swprintf(cmd, MAX_PATH * 3, L"\"%ls\" %lu \"%ls\"", helper, pid, dllPath);
+    STARTUPINFOW si; PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si)); ZeroMemory(&pi, sizeof(pi)); si.cb = sizeof(si);
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+                        NULL, NULL, &si, &pi)) {
+        LogError(L"启动 32 位注入助手失败，错误码 %lu", GetLastError());
+        return FALSE;
+    }
+    WaitForSingleObject(pi.hProcess, 15000);
+    DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    if (code != 0) { LogError(L"32 位注入助手失败（退出码 %lu）", code); return FALSE; }
+    return TRUE;
+}
+
+static BOOL InjectEnsurePid(DWORD pid) {
+    if (WaitDllReady(pid, 150)) return TRUE;   // 已注入且就绪
+    BOOL is32 = TargetIs32Bit(pid);
+    wchar_t dll[MAX_PATH];
+    GetExeSibling(is32 ? L"exclude_dll32.dll" : L"exclude_dll64.dll", dll, MAX_PATH);
+    if (GetFileAttributesW(dll) == INVALID_FILE_ATTRIBUTES) {
+        LogError(L"找不到 %ls", dll);
+        return FALSE;
+    }
+    LogInfo(L"注入 %ls 到 PID %lu（%ls）", dll, pid, is32 ? L"32 位" : L"64 位");
+    BOOL ok = is32 ? InjectViaHelper(pid, dll) : InjectDirect(pid, dll);
+    if (!ok) return FALSE;
+    if (!WaitDllReady(pid, 3000)) {
+        LogError(L"PID=%lu 的 DLL 已加载但未就绪", pid);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOL InjectSetScreenshot(DWORD pid, BOOL disable) {
+    if (!InjectEnsurePid(pid)) return FALSE;
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\ExcludeDll_%ls_%lu", disable ? L"Disable" : L"Enable", pid);
+    HANDLE h = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
+    if (!h) return FALSE;
+    SetEvent(h);
+    CloseHandle(h);
+    Sleep(200);
+    DllStatus st;
+    if (!ReadDllStatus(pid, &st)) return FALSE;
+    LogInfo(L"PID %lu %ls截图：成功 %lu / 系统降级 %lu / 失败 %lu",
+            pid, disable ? L"禁用" : L"恢复", st.success, st.unsupported, st.failed);
+    return TRUE;
+}
+
+/* ============ 会话注册表 ============ */
+struct WinEntry { HWND hwnd; std::wstring title; BOOL minimized; BOOL visible; LONG_PTR origExStyle; };
+struct Session {
+    DWORD pid;
+    std::wstring name;
+    BOOL injected;
+    BOOL screenshotOn;
+    BOOL taskbarHidden;
+    std::vector<WinEntry> windows;
+};
+static std::vector<Session> g_sessions;
+
+static Session* FindSession(DWORD pid) {
+    for (size_t i = 0; i < g_sessions.size(); ++i)
+        if (g_sessions[i].pid == pid) return &g_sessions[i];
+    return NULL;
+}
+
+/* 顶层窗口回调上下文 */
+struct EnumCtx {
+    DWORD pid;
+    bool collectAll;                 // true=收集候选进程，false=只收集指定 pid 的窗口
+    std::vector<Session>* sessions;  // collectAll 时用
+    std::vector<WinEntry>* windows;  // 指定 pid 时用
+};
+
+static BOOL IsSystemClass(const wchar_t* cls) {
+    static const wchar_t* bad[] = {
+        L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
+        L"Windows.UI.Core.CoreWindow", L"ApplicationFrameWindow",
+        L"Windows.UI.Input.InputSite.WindowClass",
+        L"Microsoft.UI.Content.DesktopChildSiteBridge",
+        L"XamlExplorerHostIslandWindow", L"MultitaskingViewFrame",
+        L"ForegroundStaging", L"TaskListThumbnailWnd"
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+        if (_wcsicmp(cls, bad[i]) == 0) return TRUE;
+    return FALSE;
+}
+
+static BOOL CALLBACK EnumWindowsProc(HWND hWnd, LPARAM lp) {
+    EnumCtx* ctx = (EnumCtx*)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hWnd, &pid);
+    if (pid == 0) return TRUE;
+    if (!ctx->collectAll && pid != ctx->pid) return TRUE;
+    if (!IsWindowVisible(hWnd)) return TRUE;
+    if (GetWindow(hWnd, GW_OWNER) != NULL) return TRUE;
+    wchar_t cls[128] = {0};
+    GetClassNameW(hWnd, cls, 128);
+    if (IsSystemClass(cls)) return TRUE;
+    int len = GetWindowTextLengthW(hWnd);
+    if (len <= 0 || len >= 512) return TRUE;
+    RECT rc;
+    if (!GetWindowRect(hWnd, &rc) || rc.right - rc.left <= 0 || rc.bottom - rc.top <= 0) return TRUE;
+
+    if (ctx->collectAll) {
+        // 候选进程：跳过自身与白名单
+        if (pid == GetCurrentProcessId()) return TRUE;
+        wchar_t exe[MAX_NAME_LEN] = {0};
+        if (ConfigGetExeName(pid, exe, MAX_NAME_LEN) &&
+            g_cfg && ConfigProcessIsWhitelisted(g_cfg, exe)) return TRUE;
+        Session* found = NULL;
+        for (size_t i = 0; i < ctx->sessions->size(); ++i)
+            if ((*ctx->sessions)[i].pid == pid) { found = &(*ctx->sessions)[i]; break; }
+        if (!found) {
+            Session s; ZeroMemory(&s, sizeof(Session));
+            s.pid = pid; s.injected = FALSE; s.screenshotOn = FALSE; s.taskbarHidden = FALSE;
+            if (exe[0]) s.name = exe; else s.name = L"(未知进程)";
+            ctx->sessions->push_back(s);
+            found = &ctx->sessions->back();
+        }
+        wchar_t title[512]; GetWindowTextW(hWnd, title, 512);
+        WinEntry we; we.hwnd = hWnd; we.title = title;
+        we.minimized = IsIconic(hWnd); we.visible = IsWindowVisible(hWnd); we.origExStyle = 0;
+        found->windows.push_back(we);
+    } else if (ctx->windows) {
+        WinEntry we;
+        we.hwnd = hWnd;
+        wchar_t title[512]; GetWindowTextW(hWnd, title, 512);
+        we.title = title;
+        we.minimized = IsIconic(hWnd);
+        we.visible = IsWindowVisible(hWnd);
+        we.origExStyle = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
+        ctx->windows->push_back(we);
+    }
+    return TRUE;
+}
+
+static std::vector<WinEntry> CollectWindows(DWORD pid) {
+    std::vector<WinEntry> v;
+    EnumCtx ctx; ZeroMemory(&ctx, sizeof(ctx));
+    ctx.pid = pid; ctx.collectAll = false; ctx.windows = &v;
+    EnumWindows(EnumWindowsProc, (LPARAM)&ctx);
+    return v;
+}
+
+/* 任务栏图标隐藏：样式法（清 WS_EX_APPWINDOW + 加 WS_EX_TOOLWINDOW），同时影响 Alt+Tab */
+static void HideTaskbarForWindow(HWND hWnd, BOOL hide, LONG_PTR origExStyle) {
+    LONG_PTR ex = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
+    LONG_PTR want;
+    if (hide) want = (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+    else      want = origExStyle ? origExStyle : ((ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+    if (want == ex) return;
+    SetWindowLongPtrW(hWnd, GWL_EXSTYLE, want);
+    SetWindowPos(hWnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+/* ============ JSON 输出 ============ */
+static void Post(const std::wstring& json) { GuiPostJson(json.c_str()); }
+
+void SessionPushSnapshot(void) {
+    std::wstring j = L"{\"event\":\"sessions\",\"sessions\":[";
+    for (size_t i = 0; i < g_sessions.size(); ++i) {
+        if (i) j += L",";
+        Session& s = g_sessions[i];
+        j += L"{\"pid\":" + std::to_wstring(s.pid);
+        j += L",\"name\":\"" + JsonEscape(s.name) + L"\"";
+        j += L",\"injected\":" + std::wstring(s.injected ? L"true" : L"false");
+        j += L",\"screenshot\":" + std::wstring(s.screenshotOn ? L"true" : L"false");
+        j += L",\"taskbarHidden\":" + std::wstring(s.taskbarHidden ? L"true" : L"false");
+        j += L",\"windows\":[";
+        for (size_t k = 0; k < s.windows.size(); ++k) {
+            if (k) j += L",";
+            WinEntry& w = s.windows[k];
+            j += L"{\"hwnd\":\"" + std::to_wstring((unsigned long long)w.hwnd) + L"\"";
+            j += L",\"title\":\"" + JsonEscape(w.title) + L"\"";
+            j += L",\"minimized\":" + std::wstring(w.minimized ? L"true" : L"false");
+            j += L",\"visible\":" + std::wstring(w.visible ? L"true" : L"false") + L"}";
+        }
+        j += L"]}";
+    }
+    j += L"]}";
+    Post(j);
+}
+
+/* 极简 JSON 取值：cmd 名称 */
+static std::wstring GetCmd(const std::wstring& json) {
+    size_t p = json.find(L"\"cmd\"");
+    if (p == std::wstring::npos) return L"";
+    p = json.find(L':', p);
+    if (p == std::wstring::npos) return L"";
+    p++;
+    while (p < json.size() && (json[p] == L' ' || json[p] == L'\"')) p++;
+    size_t e = p;
+    while (e < json.size() && json[e] != L'\"' && json[e] != L',' && json[e] != L'}') e++;
+    return json.substr(p, e - p);
+}
+
+/* 极简 JSON 取 pids 数组 */
+static std::vector<DWORD> GetPids(const std::wstring& json) {
+    std::vector<DWORD> v;
+    size_t p = json.find(L"\"pids\"");
+    if (p == std::wstring::npos) return v;
+    p = json.find(L'[', p);
+    if (p == std::wstring::npos) return v;
+    p++;
+    while (p < json.size() && json[p] != L']') {
+        while (p < json.size() && (json[p] < L'0' || json[p] > L'9')) p++;
+        if (p >= json.size() || json[p] == L']') break;
+        unsigned long n = 0;
+        while (p < json.size() && json[p] >= L'0' && json[p] <= L'9') {
+            n = n * 10 + (json[p] - L'0'); p++;
+        }
+        if (n) v.push_back((DWORD)n);
+    }
+    return v;
+}
+
+static std::wstring ReadLogTail(size_t maxBytes = 16384) {
+    wchar_t path[MAX_PATH];
+    GetExeSibling(L"run.log", path, MAX_PATH);
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return L"（暂无日志）";
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0) { CloseHandle(h); return L"（日志为空）"; }
+    LONGLONG skip = 0;
+    if (size.QuadPart > (LONGLONG)maxBytes) skip = size.QuadPart - (LONGLONG)maxBytes;
+    SetFilePointer(h, (LONG)skip, NULL, FILE_BEGIN);
+    DWORD len = (DWORD)(size.QuadPart - skip);
+    std::string buf(len, '\0');
+    DWORD read = 0;
+    ReadFile(h, &buf[0], len, &read, NULL);
+    CloseHandle(h);
+    buf.resize(read);
+    return Utf8ToWide(buf);
+}
+
+/* ============ 命令处理 ============ */
+void SessionHandleCommand(const wchar_t* jsonText) {
+    if (!jsonText) return;
+    std::wstring json(jsonText);
+    std::wstring cmd = GetCmd(json);
+
+    if (cmd == L"scanProcesses") {
+        std::vector<Session> candidates;
+        EnumCtx ctx; ZeroMemory(&ctx, sizeof(ctx));
+        ctx.collectAll = true; ctx.sessions = &candidates;
+        EnumWindows(EnumWindowsProc, (LPARAM)&ctx);
+        std::wstring out = L"{\"event\":\"processList\",\"processes\":[";
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if (i) out += L",";
+            Session& s = candidates[i];
+            out += L"{\"pid\":" + std::to_wstring(s.pid);
+            out += L",\"name\":\"" + JsonEscape(s.name) + L"\"";
+            out += L",\"injected\":" + std::wstring(FindSession(s.pid) ? L"true" : L"false");
+            out += L",\"windows\":" + std::to_wstring(s.windows.size()) + L"}";
+        }
+        out += L"]}";
+        Post(out);
+        LogInfo(L"扫描到 %zu 个候选进程", candidates.size());
+        return;
+    }
+
+    if (cmd == L"injectTargets") {
+        std::vector<DWORD> pids = GetPids(json);
+        for (size_t i = 0; i < pids.size(); ++i) {
+            DWORD pid = pids[i];
+            if (FindSession(pid)) continue;   // 已存在
+            if (!InjectEnsurePid(pid)) {
+                Post(L"{\"event\":\"error\",\"message\":\"注入失败，请检查权限与目标\"}");
+                continue;
+            }
+            Session s; ZeroMemory(&s, sizeof(Session));
+            s.pid = pid; s.injected = TRUE;
+            wchar_t exe[MAX_NAME_LEN] = {0};
+            if (ConfigGetExeName(pid, exe, MAX_NAME_LEN)) s.name = exe;
+            else s.name = L"(未知进程)";
+            // 默认：防截图开、隐藏任务栏图标
+            s.screenshotOn = InjectSetScreenshot(pid, TRUE);
+            s.windows = CollectWindows(pid);
+            s.taskbarHidden = TRUE;
+            for (size_t k = 0; k < s.windows.size(); ++k) {
+                s.windows[k].origExStyle = GetWindowLongPtrW(s.windows[k].hwnd, GWL_EXSTYLE);
+                HideTaskbarForWindow(s.windows[k].hwnd, TRUE, s.windows[k].origExStyle);
+            }
+            g_sessions.push_back(s);
+            LogInfo(L"已注入并建立会话：%ls（PID %lu）", s.name.c_str(), pid);
+        }
+        SessionPushSnapshot();
+        return;
+    }
+
+    if (cmd == L"removeTarget") {
+        size_t p = json.find(L"\"pid\"");
+        DWORD pid = 0;
+        if (p != std::wstring::npos) {
+            p = json.find(L':', p); p++;
+            while (p < json.size() && json[p] < L'0' && json[p] > L'9') p++;
+            pid = wcstoul(json.c_str() + p, NULL, 10);
+        }
+        for (size_t i = 0; i < g_sessions.size(); ++i) {
+            if (g_sessions[i].pid != pid) continue;
+            Session& s = g_sessions[i];
+            if (s.taskbarHidden)
+                for (size_t k = 0; k < s.windows.size(); ++k)
+                    HideTaskbarForWindow(s.windows[k].hwnd, FALSE, s.windows[k].origExStyle);
+            if (s.screenshotOn) InjectSetScreenshot(pid, FALSE);
+            g_sessions.erase(g_sessions.begin() + i);
+            LogInfo(L"已移除会话 PID %lu", pid);
+            break;
+        }
+        SessionPushSnapshot();
+        return;
+    }
+
+    if (cmd == L"getLog") {
+        std::wstring text = ReadLogTail();
+        std::wstring out = L"{\"event\":\"log\",\"text\":\"" + JsonEscape(text) + L"\"}";
+        Post(out);
+        return;
+    }
+
+    if (cmd == L"ping") {
+        Post(L"{\"event\":\"pong\",\"ok\":true}");
+        return;
+    }
+}
+
+void SessionInit(Config* cfg) { g_cfg = cfg; }
+
+void SessionShutdown(void) {
+    for (size_t i = 0; i < g_sessions.size(); ++i) {
+        Session& s = g_sessions[i];
+        if (s.taskbarHidden)
+            for (size_t k = 0; k < s.windows.size(); ++k)
+                HideTaskbarForWindow(s.windows[k].hwnd, FALSE, s.windows[k].origExStyle);
+        if (s.screenshotOn) InjectSetScreenshot(s.pid, FALSE);
+    }
+    g_sessions.clear();
+}

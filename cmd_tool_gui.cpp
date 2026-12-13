@@ -7,6 +7,7 @@
 #include "util.h"
 #include "config.h"
 #include "gui.h"
+#include "session.h"
 
 static Config g_cfg;
 
@@ -46,7 +47,7 @@ int WINAPI wWinMainImpl(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     if (!LogInit()) { /* 无日志文件也能继续 GUI */ }
     LogInfo(L"==== GUI 启动 ====");
     GuiSetLogSink(GuiLogSink);
-    GuiPostJson(L"{\"event\":\"boot\"}");
+    SessionInit(&g_cfg);
 
     int ret = GuiRun(hInst, nCmdShow);
 
