@@ -27,12 +27,31 @@ void GuiSetLogSink(GuiLogFn fn) { g_log = fn; }
 
 static ICoreWebView2*           g_webview = NULL;
 static std::vector<std::wstring> g_pendingMsgs;  // WebView2 就绪前缓存的 JSON
+static DWORD                     g_uiThreadId = 0;
+static HWND                      g_hwnd = NULL;
+static const UINT                WM_GUI_POST_JSON = WM_APP + 100;  // 跨线程投递到 UI 线程
 
+/* 必须在 UI 线程执行：把 JSON 真正发给前端 */
+static void PostJsonOnUiThread(const wchar_t* json) {
+    if (!json || !g_webview) return;
+    HRESULT hr = g_webview->PostWebMessageAsJson(json);
+    if (FAILED(hr)) GuiLog(L"ERROR", L"PostWebMessageAsJson 失败");
+}
+
+/* 线程安全：WebView2 的 COM 接口只能在 UI 线程使用。
+   后台线程（快捷注入扫描等）调用时，改为 PostMessage 把字符串移交 UI 线程发送。
+   json 用 _wcsdup 复制，由 WndProc 释放。 */
 void GuiPostJson(const wchar_t* json) {
     if (!json) return;
+    if (GetCurrentThreadId() != g_uiThreadId || !g_uiThreadId) {
+        if (g_hwnd) {
+            wchar_t* copy = _wcsdup(json);
+            if (copy && !PostMessageW(g_hwnd, WM_GUI_POST_JSON, 0, (LPARAM)copy)) free(copy);
+        }
+        return;   // UI 线程未就绪时丢弃（前端会在握手时重新拉全量）
+    }
     if (g_webview) {
-        HRESULT hr = g_webview->PostWebMessageAsJson(json);
-        if (FAILED(hr)) GuiLog(L"ERROR", L"PostWebMessageAsJson 失败");
+        PostJsonOnUiThread(json);
     } else {
         g_pendingMsgs.push_back(json);   // WebView2 就绪前缓存
     }
@@ -47,7 +66,6 @@ static HMODULE                  g_loader = NULL;
 static PFN_CreateEnv            g_createEnv = NULL;
 static ICoreWebView2Environment* g_env = NULL;
 static ICoreWebView2Controller*  g_controller = NULL;
-static HWND                      g_hwnd = NULL;
 
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
@@ -125,6 +143,32 @@ public:
     }
 };
 
+/* 渲染进程崩溃时的事件处理器：记录并请求重载，避免界面一直黑屏 */
+class ProcessFailedHandler : public ICoreWebView2ProcessFailedEventHandler {
+    volatile LONG ref = 1;
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (riid == IID_IUnknown || riid == IID_ICoreWebView2ProcessFailedEventHandler) {
+            *ppv = static_cast<ICoreWebView2ProcessFailedEventHandler*>(this);
+            AddRef(); return S_OK;
+        }
+        *ppv = NULL; return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&ref); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = InterlockedDecrement(&ref); if (!r) delete this; return r;
+    }
+    STDMETHODIMP Invoke(ICoreWebView2* sender, ICoreWebView2ProcessFailedEventArgs* args) override {
+        COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+        if (args) args->get_ProcessFailedKind(&kind);
+        wchar_t buf[128];
+        swprintf(buf, 128, L"WebView2 进程异常，kind=%d，正在重载界面", (int)kind);
+        GuiLog(L"ERROR", buf);
+        if (sender) sender->Reload();
+        return S_OK;
+    }
+};
+
 class ControllerCreatedHandler : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
     volatile LONG ref = 1;
 public:
@@ -147,6 +191,7 @@ public:
         g_webview->AddScriptToExecuteOnDocumentCreated(
             L"window.__app = { post: function(o){ window.chrome.webview.postMessage(JSON.stringify(o)); } };", NULL);
         g_webview->add_WebMessageReceived(new MsgReceivedHandler(), NULL);
+        g_webview->add_ProcessFailed(new ProcessFailedHandler(), NULL);   // 渲染崩溃自动重载
 
         RECT rc; GetClientRect(g_hwnd, &rc);
         g_controller->put_Bounds(rc);
@@ -191,6 +236,11 @@ HRESULT EnvCreatedHandler::Invoke(HRESULT hr, ICoreWebView2Environment* env) {
 /* ---------------- Win32 宿主窗口 ---------------- */
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_GUI_POST_JSON: {
+        wchar_t* json = (wchar_t*)lp;
+        if (json) { PostJsonOnUiThread(json); free(json); }
+        return 0;
+    }
     case WM_SIZE:
         if (g_controller) { RECT rc; GetClientRect(h, &rc); g_controller->put_Bounds(rc); }
         return 0;
@@ -207,6 +257,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int GuiRun(HINSTANCE hInst, int nCmdShow) {
+    g_uiThreadId = GetCurrentThreadId();   // 记录 UI 线程，供跨线程投递判断
     CoInitialize(NULL);
     if (!LoadWebView2Loader()) { CoUninitialize(); return 2; }
 
@@ -236,6 +287,11 @@ int GuiRun(HINSTANCE hInst, int nCmdShow) {
     ShowWindow(g_hwnd, nCmdShow == SW_SHOWDEFAULT ? SW_SHOWNORMAL : nCmdShow);
     UpdateWindow(g_hwnd);
 
+    // 关闭 GPU 硬件加速：部分环境下 WebView2 的 GPU 进程会崩溃（ProcessFailed kind=GPU_EXITED），
+    // 连带渲染进程退出，表现为界面用着用着突然黑屏。改用软件渲染换取稳定。
+    // 通过官方支持的环境变量传递，避免自行构造 ICoreWebView2EnvironmentOptions
+    //（旧版 WebView2Loader 不导出工厂函数，自实现对象会导致创建环境失败）。
+    SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--disable-gpu --disable-gpu-compositing");
     HRESULT hr = g_createEnv(NULL, NULL, NULL, new EnvCreatedHandler());
     if (FAILED(hr)) {
         GuiLog(L"ERROR", L"启动 WebView2 环境失败");

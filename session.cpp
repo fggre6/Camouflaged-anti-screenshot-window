@@ -191,7 +191,20 @@ struct Session {
     std::vector<WinEntry> windows;
 };
 static std::vector<Session> g_sessions;
+/* UI 线程与后台扫描线程都会读写 g_sessions，必须串行化，否则 vector 并发修改会损坏内存 */
+static CRITICAL_SECTION g_sessLock;
+static bool g_sessLockReady = false;
 
+struct SessLock {
+    SessLock()  { if (g_sessLockReady) EnterCriticalSection(&g_sessLock); }
+    ~SessLock() { if (g_sessLockReady) LeaveCriticalSection(&g_sessLock); }
+};
+
+static Session* FindSessionNoLock(DWORD pid) {
+    for (size_t i = 0; i < g_sessions.size(); ++i)
+        if (g_sessions[i].pid == pid) return &g_sessions[i];
+    return NULL;
+}
 static Session* FindSession(DWORD pid) {
     for (size_t i = 0; i < g_sessions.size(); ++i)
         if (g_sessions[i].pid == pid) return &g_sessions[i];
@@ -295,6 +308,7 @@ static void HideTaskbarForWindow(HWND hWnd, BOOL hide, LONG_PTR origExStyle) {
 static void Post(const std::wstring& json) { GuiPostJson(json.c_str()); }
 
 void SessionPushSnapshot(void) {
+    SessLock lk;   // 统一加锁，避免与后台扫描线程并发修改 g_sessions
     // 刷新各窗口的实时状态（最小化/可见），保留任务栏样式原值
     for (size_t i = 0; i < g_sessions.size(); ++i) {
         Session& s = g_sessions[i];
@@ -496,7 +510,10 @@ void SessionHandleCommand(const wchar_t* jsonText) {
                 s.windows[k].origExStyle = GetWindowLongPtrW(s.windows[k].hwnd, GWL_EXSTYLE);
                 HideTaskbarForWindow(s.windows[k].hwnd, TRUE, s.windows[k].origExStyle);
             }
-            g_sessions.push_back(s);
+            {
+                SessLock lk;
+                g_sessions.push_back(s);
+            }
             LogInfo(L"已注入并建立会话：%ls（PID %lu）", s.name.c_str(), pid);
         }
         SessionPushSnapshot();
@@ -551,16 +568,19 @@ void SessionHandleCommand(const wchar_t* jsonText) {
             while (p < json.size() && (json[p] < L'0' || json[p] > L'9')) p++;
             pid = wcstoul(json.c_str() + p, NULL, 10);
         }
-        for (size_t i = 0; i < g_sessions.size(); ++i) {
-            if (g_sessions[i].pid != pid) continue;
-            Session& s = g_sessions[i];
-            if (s.taskbarHidden)
-                for (size_t k = 0; k < s.windows.size(); ++k)
-                    HideTaskbarForWindow(s.windows[k].hwnd, FALSE, s.windows[k].origExStyle);
-            if (s.screenshotOn) InjectSetScreenshot(pid, FALSE);
-            g_sessions.erase(g_sessions.begin() + i);
-            LogInfo(L"已移除会话 PID %lu", pid);
-            break;
+        {
+            SessLock lk;
+            for (size_t i = 0; i < g_sessions.size(); ++i) {
+                if (g_sessions[i].pid != pid) continue;
+                Session& s = g_sessions[i];
+                if (s.taskbarHidden)
+                    for (size_t k = 0; k < s.windows.size(); ++k)
+                        HideTaskbarForWindow(s.windows[k].hwnd, FALSE, s.windows[k].origExStyle);
+                if (s.screenshotOn) InjectSetScreenshot(pid, FALSE);
+                g_sessions.erase(g_sessions.begin() + i);
+                LogInfo(L"已移除会话 PID %lu", pid);
+                break;
+            }
         }
         SessionPushSnapshot();
         return;
@@ -634,11 +654,14 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         CamoMultiSetCaptureExcluded((BOOL)g_cfg->webview_protect);
 
         // 对现有会话按新的默认防截图状态刷新
-        for (size_t i = 0; i < g_sessions.size(); ++i) {
-            Session& s = g_sessions[i];
-            BOOL want = g_cfg->default_block_screenshot;
-            if (s.screenshotOn != want) {
-                if (InjectSetScreenshot(s.pid, want)) s.screenshotOn = want;
+        {
+            SessLock lk;
+            for (size_t i = 0; i < g_sessions.size(); ++i) {
+                Session& s = g_sessions[i];
+                BOOL want = g_cfg->default_block_screenshot;
+                if (s.screenshotOn != want) {
+                    if (InjectSetScreenshot(s.pid, want)) s.screenshotOn = want;
+                }
             }
         }
         LogInfo(L"配置已保存并热加载：%ls", cfgPath);
@@ -708,9 +731,12 @@ static DWORD WINAPI ScanThread(LPVOID) {
             s.windows[k].origExStyle = GetWindowLongPtrW(s.windows[k].hwnd, GWL_EXSTYLE);
             if (s.taskbarHidden) HideTaskbarForWindow(s.windows[k].hwnd, TRUE, s.windows[k].origExStyle);
         }
-        g_sessions.push_back(s);
+        {
+            SessLock lk;
+            g_sessions.push_back(s);
+        }
         LogInfo(L"快捷注入已建立会话：%ls（PID %lu）", exe, pid);
-        SessionPushSnapshot();
+        SessionPushSnapshot();   // 内部已加锁；跨线程投递由 GuiPostJson 处理
     }
     return 0;
 }
@@ -726,6 +752,7 @@ void SessionOnGuiReady(void) {
 
 void SessionInit(Config* cfg) {
     g_cfg = cfg;
+    if (!g_sessLockReady) { InitializeCriticalSection(&g_sessLock); g_sessLockReady = true; }
     g_scanStop = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (g_scanStop) g_scanThread = CreateThread(NULL, 0, ScanThread, NULL, 0, NULL);
 }
@@ -739,12 +766,16 @@ void SessionShutdown(void) {
         g_scanThread = NULL;
     }
     if (g_scanStop) { CloseHandle(g_scanStop); g_scanStop = NULL; }
-    for (size_t i = 0; i < g_sessions.size(); ++i) {
-        Session& s = g_sessions[i];
-        if (s.taskbarHidden)
-            for (size_t k = 0; k < s.windows.size(); ++k)
-                HideTaskbarForWindow(s.windows[k].hwnd, FALSE, s.windows[k].origExStyle);
-        if (s.screenshotOn) InjectSetScreenshot(s.pid, FALSE);
+    {
+        SessLock lk;
+        for (size_t i = 0; i < g_sessions.size(); ++i) {
+            Session& s = g_sessions[i];
+            if (s.taskbarHidden)
+                for (size_t k = 0; k < s.windows.size(); ++k)
+                    HideTaskbarForWindow(s.windows[k].hwnd, FALSE, s.windows[k].origExStyle);
+            if (s.screenshotOn) InjectSetScreenshot(s.pid, FALSE);
+        }
+        g_sessions.clear();
     }
-    g_sessions.clear();
+    if (g_sessLockReady) { DeleteCriticalSection(&g_sessLock); g_sessLockReady = false; }
 }
