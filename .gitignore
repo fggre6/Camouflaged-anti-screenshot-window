@@ -12,8 +12,14 @@ RedPanda-CPP/
 *.a
 *.lib
 
+# 例外：vendor 内的 WebView2Loader.dll 是构建/运行依赖，需要入库供 CI 使用
+!vendor/webview2/WebView2Loader.dll
+
 # 运行日志
 *.log
+
+# WebView2 运行时生成的用户数据目录
+*.exe.WebView2/
 
 # WorkBuddy 工作区元数据
 .workbuddy/

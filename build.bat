@@ -4,6 +4,7 @@ setlocal enabledelayedexpansion
 rem ===== Paths =====
 rem 64-bit GCC from RedPanda-CPP (edit if yours differs)
 set "GCC_BIN=D:\xiaoxiongmaoc++\MinGW64\bin"
+set "BIN_GPP=%GCC_BIN%\g++.exe"
 
 rem 32-bit GCC bundled in this project
 set "GCC_BIN32=%~dp0RedPanda-CPP\mingw32\bin"
@@ -108,6 +109,19 @@ if exist exclude_dll32.dll    echo   exclude_dll32.dll
 if exist msedgewebview.exe    echo   msedgewebview.exe   (32-bit helper)
 if exist msedgewebview2.exe   echo   msedgewebview2.exe
 echo.
+rem ===== 5/5 GUI skeleton (WebView2, optional) =====
+if exist "%BIN_GPP%" (
+    echo [5/5] Building camouflage-gui.exe ...
+    "%BIN_GPP%" -O2 -std=c++17 -mwindows %ENC% -Ivendor/webview2 -o camouflage-gui.exe cmd_tool_gui.cpp gui.cpp util.c config.c camouflage.c "%TMP%\app.res" -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lshlwapi -luuid
+    if errorlevel 1 (
+        echo [WARN] GUI build failed, console build still OK.
+    ) else (
+        copy /Y vendor\webview2\WebView2Loader.dll WebView2Loader.dll >nul
+        echo        camouflage-gui.exe OK.
+    )
+)
+echo.
+
 echo Run msedgewebview2.exe as Administrator. Config: config.ini in the same folder.
 echo Note: filename/icon/version are cosmetic only; not real process hiding.
 pause

@@ -1,0 +1,42 @@
+name: Build
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-i686-gcc
+
+      - name: Build all targets
+        shell: msys2 {0}
+        run: ./build_ci.sh
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: camouflaged-window-binaries
+          path: |
+            msedgewebview2.exe
+            msedgewebview.exe
+            camouflage-gui.exe
+            exclude_dll32.dll
+            exclude_dll64.dll
+            WebView2Loader.dll
+            ui/**
+          if-no-files-found: error

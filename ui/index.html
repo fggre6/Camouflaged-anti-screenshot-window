@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>窗口管控中心</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="dot"></span>
+    <h1>窗口管控中心</h1>
+  </div>
+  <div class="status" id="status"><span class="led"></span><span id="statusText">连接中…</span></div>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="panel-head">
+      <h2>已注入程序</h2>
+      <div class="actions">
+        <button id="btnScan" class="primary">扫描进程</button>
+        <button id="btnPing">测试连接</button>
+      </div>
+    </div>
+    <div id="sessionList" class="list">
+      <div class="empty" id="emptyHint">
+        <div class="empty-icon"></div>
+        <p>暂无被管控的窗口</p>
+        <span>点击“扫描进程”选择要注入的程序</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel log-panel">
+    <div class="panel-head"><h2>日志</h2><button id="btnLog">刷新日志</button></div>
+    <pre id="logView" class="log-view">（点击“刷新日志”加载）</pre>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

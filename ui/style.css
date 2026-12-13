@@ -1,0 +1,28 @@
+:root{
+  --bg:#f5f6f8; --card:#ffffff; --line:#e2e5ea; --text:#1f2329;
+  --muted:#8a9099; --accent:#2f6fed; --ok:#1a9d5c; --shadow:0 1px 3px rgba(0,0,0,.06);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:56px;background:var(--card);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 20px;flex:0 0 auto}
+.brand{display:flex;align-items:center;gap:10px}
+.brand .dot{width:12px;height:12px;border-radius:50%;background:var(--accent)}
+.brand h1{font-size:17px;font-weight:600}
+.status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+.status .led{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.status.online .led{background:var(--ok)}
+main{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:20px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);overflow:hidden}
+.panel-head{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
+.panel-head h2{font-size:15px;font-weight:600}
+.actions{display:flex;gap:8px}
+button{font:inherit;font-size:13px;padding:7px 14px;border:1px solid var(--line);background:#fff;color:var(--text);border-radius:6px;cursor:pointer}
+button:hover{background:#f0f2f5}
+button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.primary:hover{background:#245cd0}
+.list{min-height:160px;padding:8px}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;height:160px;color:var(--muted);gap:8px}
+.empty-icon{width:44px;height:32px;border:2px dashed #c8ccd2;border-radius:6px}
+.empty p{font-size:14px;color:#666}
+.empty span{font-size:12px}
+.log-view{font-family:Consolas,monospace;font-size:12px;line-height:1.6;padding:14px 18px;max-height:200px;overflow:auto;color:#444;white-space:pre-wrap;word-break:break-all}
