@@ -101,7 +101,8 @@
             '<button data-act="restore" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">还原并切换</button>' +
             '<button data-act="maximize" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">最大化</button>' +
             '<button data-act="minimize" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">最小化</button>' +
-            '<button data-act="hide" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">隐藏</button></div>';
+            '<button data-act="hide" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">隐藏</button>' +
+            '<button data-act="show" data-hwnd="' + esc(w.hwnd) + '" data-pid="' + s.pid + '">显示</button></div>';
         });
         html += '</div>';
       }
@@ -115,10 +116,15 @@
         post({ cmd: 'removeTarget', pid: pid });
       });
     });
-    // 窗口控制按钮：暂未实现的命令先提示，后续任务接入
+    // 窗口控制按钮：还原并切换 / 最大化 / 最小化 / 隐藏
     Array.prototype.forEach.call(sessionList.querySelectorAll('button[data-act]'), function (b) {
       b.addEventListener('click', function () {
-        appendLog('[提示] 窗口控制将在下一步接入');
+        post({
+          cmd: 'windowAction',
+          action: b.getAttribute('data-act'),
+          hwnd: b.getAttribute('data-hwnd'),
+          pid: parseInt(b.getAttribute('data-pid'), 10)
+        });
       });
     });
   }

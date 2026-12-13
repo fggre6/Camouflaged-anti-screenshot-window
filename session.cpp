@@ -290,6 +290,16 @@ static void HideTaskbarForWindow(HWND hWnd, BOOL hide, LONG_PTR origExStyle) {
 static void Post(const std::wstring& json) { GuiPostJson(json.c_str()); }
 
 void SessionPushSnapshot(void) {
+    // 刷新各窗口的实时状态（最小化/可见），保留任务栏样式原值
+    for (size_t i = 0; i < g_sessions.size(); ++i) {
+        Session& s = g_sessions[i];
+        for (size_t k = 0; k < s.windows.size(); ++k) {
+            WinEntry& w = s.windows[k];
+            if (!IsWindow(w.hwnd)) continue;
+            w.minimized = IsIconic(w.hwnd);
+            w.visible = IsWindowVisible(w.hwnd);
+        }
+    }
     std::wstring j = L"{\"event\":\"sessions\",\"sessions\":[";
     for (size_t i = 0; i < g_sessions.size(); ++i) {
         if (i) j += L",";
@@ -317,6 +327,20 @@ void SessionPushSnapshot(void) {
 /* 极简 JSON 取值：cmd 名称 */
 static std::wstring GetCmd(const std::wstring& json) {
     size_t p = json.find(L"\"cmd\"");
+    if (p == std::wstring::npos) return L"";
+    p = json.find(L':', p);
+    if (p == std::wstring::npos) return L"";
+    p++;
+    while (p < json.size() && (json[p] == L' ' || json[p] == L'\"')) p++;
+    size_t e = p;
+    while (e < json.size() && json[e] != L'\"' && json[e] != L',' && json[e] != L'}') e++;
+    return json.substr(p, e - p);
+}
+
+/* 极简 JSON 取某个字符串字段的值（如 "action":"restore" / "hwnd":"123"） */
+static std::wstring GetStr(const std::wstring& json, const wchar_t* key) {
+    std::wstring k = std::wstring(L"\"") + key + L"\"";
+    size_t p = json.find(k);
     if (p == std::wstring::npos) return L"";
     p = json.find(L':', p);
     if (p == std::wstring::npos) return L"";
@@ -422,12 +446,52 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         return;
     }
 
+    if (cmd == L"windowAction") {
+        std::wstring action = GetStr(json, L"action");
+        std::wstring hwndStr = GetStr(json, L"hwnd");
+        unsigned long long hv = wcstoull(hwndStr.c_str(), NULL, 10);
+        HWND hWnd = (HWND)(UINT_PTR)hv;
+        if (!hWnd || !IsWindow(hWnd)) {
+            Post(L"{\"event\":\"error\",\"message\":\"窗口已关闭\"}");
+            SessionPushSnapshot();
+            return;
+        }
+        if (action == L"restore") {
+            if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+            // 跨线程设置前台：附加到前台线程输入队列再切换
+            DWORD fgTid = GetWindowThreadProcessId(GetForegroundWindow(), NULL);
+            DWORD myTid = GetCurrentThreadId();
+            BOOL attached = (fgTid && fgTid != myTid) ? AttachThreadInput(myTid, fgTid, TRUE) : FALSE;
+            ShowWindow(hWnd, SW_SHOW);
+            BringWindowToTop(hWnd);
+            SetForegroundWindow(hWnd);
+            SetFocus(hWnd);
+            if (attached) AttachThreadInput(myTid, fgTid, FALSE);
+            LogInfo(L"还原并切换窗口 HWND=%llu", hv);
+        } else if (action == L"maximize") {
+            if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);
+            ShowWindow(hWnd, SW_MAXIMIZE);
+            LogInfo(L"最大化窗口 HWND=%llu", hv);
+        } else if (action == L"minimize") {
+            ShowWindow(hWnd, SW_MINIMIZE);
+            LogInfo(L"最小化窗口 HWND=%llu", hv);
+        } else if (action == L"hide") {
+            ShowWindow(hWnd, SW_HIDE);
+            LogInfo(L"隐藏窗口 HWND=%llu", hv);
+        } else if (action == L"show") {
+            ShowWindow(hWnd, SW_SHOW);
+            LogInfo(L"显示窗口 HWND=%llu", hv);
+        }
+        SessionPushSnapshot();
+        return;
+    }
+
     if (cmd == L"removeTarget") {
         size_t p = json.find(L"\"pid\"");
         DWORD pid = 0;
         if (p != std::wstring::npos) {
             p = json.find(L':', p); p++;
-            while (p < json.size() && json[p] < L'0' && json[p] > L'9') p++;
+            while (p < json.size() && (json[p] < L'0' || json[p] > L'9')) p++;
             pid = wcstoul(json.c_str() + p, NULL, 10);
         }
         for (size_t i = 0; i < g_sessions.size(); ++i) {
