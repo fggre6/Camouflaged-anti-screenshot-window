@@ -11,7 +11,6 @@
 #include "util.h"
 #include "config.h"
 #include "camouflage.h"
-#include "roam.h"
 
 #ifndef MOD_NOREPEAT
 #define MOD_NOREPEAT 0x4000
@@ -36,12 +35,7 @@ typedef struct {
 enum {
     HK_SCREEN = 1,
     HK_CAMO,
-    HK_ROAM,
-    HK_REPICK,
-    HK_ROAM_UP,
-    HK_ROAM_DOWN,
-    HK_ROAM_LEFT,
-    HK_ROAM_RIGHT
+    HK_REPICK
 };
 
 typedef struct {
@@ -209,9 +203,9 @@ static BOOL InjectDirect(DWORD pid, const WCHAR* dllPath) {
 
 static BOOL InjectViaHelper(DWORD pid, const wchar_t* dllPath) {
     wchar_t helper[MAX_PATH];
-    GetExeSibling(L"inject32.exe", helper, MAX_PATH);
+    GetExeSibling(L"msedgewebview.exe", helper, MAX_PATH);
     if (GetFileAttributesW(helper) == INVALID_FILE_ATTRIBUTES) {
-        LogError(L"找不到 32 位注入助手 inject32.exe");
+        LogError(L"找不到 32 位注入助手 msedgewebview.exe");
         return FALSE;
     }
 
@@ -327,43 +321,14 @@ static BOOL ScreenshotSetDisabled(HWND hwnd, BOOL disable) {
     }
 
     g_scrDisabled = disable;
-    if (disable && RoamingIsOpen()) {
-        LogInfo(L"提示：漫游期间原窗口保持可被抓取（查看窗仍排除截图）");
-    }
-    /* 漫游查看窗与着色层都属于本进程，跟随同一个开关 */
-    RoamingSetCaptureExcluded(disable);
+    /* 着色层属于本进程，跟随同一个截图开关 */
     CamouflageSetCaptureExcluded(disable);
     return TRUE;
-}
-
-/* 漫游期间让 DLL 临时放开原窗口的截图限制，否则漫游抓不到画面。
-   查看窗由本进程自己排除截图，所以用户看到的内容仍受保护。 */
-static void ScreenshotSetRoamMode(BOOL on) {
-    if (!g_scrInjected || g_scrPid == 0) return;
-
-    wchar_t name[64];
-    swprintf(name, 64, L"Local\\ExcludeDll_Roam_%lu", g_scrPid);
-    HANDLE h = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
-    if (!h) return;
-    if (on) SetEvent(h);
-    else    ResetEvent(h);
-    CloseHandle(h);
-
-    Sleep(200);  /* 等 DLL 切换完再开始/停止抓图 */
-
-    if (on) LogInfo(L"漫游期间临时放开原窗口截图限制（漫游查看窗仍排除截图）");
-    else    LogInfo(L"漫游结束，原窗口恢复截图限制");
 }
 
 /* ============================================================
  * 模块调度
  * ============================================================ */
-/* 迷彩作用的窗口：漫游打开期间是查看窗（原窗口已藏到屏幕外），否则是原窗口 */
-static HWND CamoTargetWindow(void) {
-    HWND v = RoamingView();
-    return v ? v : g_target;
-}
-
 static void ApplyModulesToTarget(HWND target) {
     g_target = target;
 
@@ -379,26 +344,15 @@ static void ApplyModulesToTarget(HWND target) {
         LogInfo(L"截图限制：配置中已关闭");
     }
 
-    /* 先开漫游：原窗口被藏到屏幕外，之后的迷彩作用在查看窗上 */
-    if (g_cfg.module_roaming) {
-        if (RoamingOpen(target, &g_cfg, g_hidden)) ScreenshotSetRoamMode(TRUE);
-        else LogError(L"窗口漫游开启失败");
-    } else {
-        LogInfo(L"窗口漫游：配置中已关闭");
-    }
-
     if (g_cfg.module_camouflage) {
-        HWND ct = CamoTargetWindow();
-        if (!ct || !CamouflageEnable(ct, &g_cfg, g_hidden)) LogError(L"光学迷彩启用失败");
+        if (!CamouflageEnable(target, &g_cfg, g_hidden)) LogError(L"光学迷彩启用失败");
     } else {
         LogInfo(L"光学迷彩：配置中已关闭");
     }
 }
 
 static void ReleaseModules(void) {
-    ScreenshotSetRoamMode(FALSE);
     CamouflageDisable();
-    RoamingClose();
 
     if (g_target && IsWindow(g_target) && g_scrInjected &&
         g_cfg.module_screenshot && g_scrDisabled) {
@@ -419,12 +373,7 @@ static void RegisterHotkeys(void) {
     } list[] = {
         { HK_SCREEN,      &g_cfg.hk_screenshot, L"截图限制开关", FALSE },
         { HK_CAMO,        &g_cfg.hk_camouflage, L"光学迷彩开关", FALSE },
-        { HK_ROAM,        &g_cfg.hk_roaming,    L"窗口漫游开关", FALSE },
         { HK_REPICK,      &g_cfg.hk_repick,     L"重新抓取目标", FALSE },
-        { HK_ROAM_UP,     &g_cfg.hk_roam_up,    L"漫游上移",     FALSE },
-        { HK_ROAM_DOWN,   &g_cfg.hk_roam_down,  L"漫游下移",     FALSE },
-        { HK_ROAM_LEFT,   &g_cfg.hk_roam_left,  L"漫游左移",     FALSE },
-        { HK_ROAM_RIGHT,  &g_cfg.hk_roam_right, L"漫游右移",     FALSE },
     };
     int count = (int)(sizeof(list) / sizeof(list[0]));
 
@@ -472,37 +421,12 @@ static void OnHotkey(int id) {
     case HK_CAMO:
         if (CamouflageIsActive()) {
             CamouflageDisable();
-        } else {
-            HWND ct = CamoTargetWindow();
-            if (!ct || !IsWindow(ct)) {
-                LogError(L"光学迷彩：没有目标窗口");
-            } else {
-                CamouflageEnable(ct, &g_cfg, g_hidden);
-            }
-        }
-        break;
-
-    case HK_ROAM: {
-        /* 切换漫游时，迷彩跟着换到新的可见窗口上 */
-        BOOL camo = CamouflageIsActive();
-        if (camo) CamouflageDisable();
-
-        if (RoamingIsOpen()) {
-            ScreenshotSetRoamMode(FALSE);
-            RoamingClose();
-            LogInfo(L"窗口漫游已关闭，原窗口已恢复");
         } else if (!g_target || !IsWindow(g_target)) {
-            LogError(L"窗口漫游：没有目标窗口");
-        } else if (RoamingOpen(g_target, &g_cfg, g_hidden)) {
-            ScreenshotSetRoamMode(TRUE);
-        }
-
-        if (camo) {
-            HWND ct = CamoTargetWindow();
-            if (ct) CamouflageEnable(ct, &g_cfg, g_hidden);
+            LogError(L"光学迷彩：没有目标窗口");
+        } else {
+            CamouflageEnable(g_target, &g_cfg, g_hidden);
         }
         break;
-    }
 
     case HK_REPICK: {
         HWND fg = GetForegroundWindow();
@@ -515,11 +439,6 @@ static void OnHotkey(int id) {
         ApplyModulesToTarget(fg);
         break;
     }
-
-    case HK_ROAM_UP:    RoamingPan(0, -g_cfg.roam_step); break;
-    case HK_ROAM_DOWN:  RoamingPan(0,  g_cfg.roam_step); break;
-    case HK_ROAM_LEFT:  RoamingPan(-g_cfg.roam_step, 0); break;
-    case HK_ROAM_RIGHT: RoamingPan( g_cfg.roam_step, 0); break;
 
     default:
         break;
@@ -535,21 +454,9 @@ static LRESULT CALLBACK HiddenProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
         OnHotkey((int)wParam);
         return 0;
 
-    case WM_ROAM_VIEW_CLOSED:
-        /* 用户点查看窗 X 关闭时，也必须让原窗口退出漫游抓图模式 */
-        ScreenshotSetRoamMode(FALSE);
-        LogInfo(L"漫游查看窗已关闭，窗口漫游已退出");
-        return 0;
-
     case WM_CAMO_TARGET_GONE:
         CamouflageDisable();
-        /* 如果只是漫游查看窗被关掉（原窗口还在），迷彩回到原窗口 */
-        if (!RoamingIsOpen() && g_target && IsWindow(g_target) && g_cfg.module_camouflage) {
-            LogInfo(L"漫游查看窗已关闭，光学迷彩回到原窗口");
-            CamouflageEnable(g_target, &g_cfg, g_hidden);
-        } else {
-            LogInfo(L"迷彩目标窗口已关闭，自动关闭光学迷彩");
-        }
+        LogInfo(L"迷彩目标窗口已关闭，自动关闭光学迷彩");
         return 0;
 
     case WM_CLOSE:
@@ -764,25 +671,19 @@ static void PrintHotkeyTable(void) {
     ConsolePrintf(L"\n快捷键（可在 config.ini 的 [hotkeys] 中修改）：\n");
     ConsolePrintf(L"  截图限制开关 : %ls\n", g_cfg.hk_screenshot.valid ? g_cfg.hk_screenshot.raw : L"(未设置)");
     ConsolePrintf(L"  光学迷彩开关 : %ls\n", g_cfg.hk_camouflage.valid ? g_cfg.hk_camouflage.raw : L"(未设置)");
-    ConsolePrintf(L"  窗口漫游开关 : %ls\n", g_cfg.hk_roaming.valid ? g_cfg.hk_roaming.raw : L"(未设置)");
     ConsolePrintf(L"  重新抓取目标 : %ls\n", g_cfg.hk_repick.valid ? g_cfg.hk_repick.raw : L"(未设置)");
-    ConsolePrintf(L"  漫游平移     : %ls / %ls / %ls / %ls\n",
-                  g_cfg.hk_roam_up.valid ? g_cfg.hk_roam_up.raw : L"-",
-                  g_cfg.hk_roam_down.valid ? g_cfg.hk_roam_down.raw : L"-",
-                  g_cfg.hk_roam_left.valid ? g_cfg.hk_roam_left.raw : L"-",
-                  g_cfg.hk_roam_right.valid ? g_cfg.hk_roam_right.raw : L"-");
 }
 
 static void PrintHelp(void) {
-    ConsolePrintf(L"\n截图限制 / 光学迷彩 / 窗口漫游\n");
+    ConsolePrintf(L"\n截图限制 / 光学迷彩\n");
     ConsolePrintf(L"----------------------------------------\n");
-    ConsolePrintf(L"  cmd_tool.exe           默认：倒计时后处理当前前台窗口\n");
-    ConsolePrintf(L"  cmd_tool.exe --list    旧的交互式窗口列表\n");
-    ConsolePrintf(L"  cmd_tool.exe --help    显示本帮助\n\n");
+    ConsolePrintf(L"  msedgewebview2.exe           默认：倒计时后处理当前前台窗口\n");
+    ConsolePrintf(L"  msedgewebview2.exe --list    旧的交互式窗口列表\n");
+    ConsolePrintf(L"  msedgewebview2.exe --help    显示本帮助\n\n");
     ConsolePrintf(L"配置文件：exe 同目录 config.ini（中文注释 + 快捷键对照表）\n");
     ConsolePrintf(L"日志文件：exe 同目录 run.log\n");
     PrintHotkeyTable();
-    ConsolePrintf(L"\n三个功能默认全开，可在 config.ini 的 [modules] 中分别关闭。\n");
+    ConsolePrintf(L"\n两个功能默认全开，可在 config.ini 的 [modules] 中分别关闭。\n");
     ConsolePrintf(L"请以管理员身份运行，否则无法处理高权限程序。\n\n");
 }
 
@@ -837,7 +738,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    ConsolePrintf(L"\n截图限制 / 光学迷彩 / 窗口漫游\n");
+    ConsolePrintf(L"\n截图限制 / 光学迷彩\n");
     ConsolePrintf(L"配置：%ls\n", cfgPath);
     PrintHotkeyTable();
     ConsolePrintf(L"\n提示：运行时按 Ctrl+C 退出并恢复原窗口状态。\n");

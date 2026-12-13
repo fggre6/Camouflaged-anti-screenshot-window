@@ -1,5 +1,5 @@
-// inject32.c — 32 位注入助手（由 64 位主程序调用）
-// 用法: inject32.exe <pid> <dll路径>
+// inject32.c — 32 位注入助手（由 64 位主程序调用，输出名 msedgewebview.exe）
+// 用法: msedgewebview.exe <pid> <dll路径>
 // 退出码: 0=成功  1=失败  2=参数错误
 #define WINVER 0x0601
 #define _WIN32_WINNT 0x0601
@@ -79,7 +79,7 @@ int main(void) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv || argc < 3) {
-        PrintW(L"用法: inject32.exe <pid> <dll路径>\n");
+        PrintW(L"用法: msedgewebview.exe <pid> <dll路径>\n");
         if (argv) LocalFree(argv);
         return 2;
     }

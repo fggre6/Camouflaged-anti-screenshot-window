@@ -23,7 +23,6 @@ typedef struct {
 static HANDLE    g_evDisable = NULL;
 static HANDLE    g_evEnable  = NULL;
 static HANDLE    g_evState   = NULL;   /* 有信号=禁用中 */
-static HANDLE    g_evRoam    = NULL;   /* 有信号=漫游中，临时放开原窗口 */
 static HANDLE    g_hMap      = NULL;
 static DllStatus* g_status   = NULL;
 static BOOL      g_disabled  = TRUE;
@@ -125,10 +124,7 @@ static void ApplyAll(BOOL disable) {
     ZeroMemory(&ctx, sizeof(ctx));
     ctx.pid = GetCurrentProcessId();
 
-    /* 漫游查看窗需要抓原窗口画面，漫游期间临时放开本进程窗口的截图限制。
-       查看窗由主程序自己设置排除截图，所以屏幕上看到的内容仍然受保护。 */
-    BOOL roaming = (g_evRoam && WaitForSingleObject(g_evRoam, 0) == WAIT_OBJECT_0);
-    ctx.disable = (disable && !roaming);
+    ctx.disable = disable;
 
     EnumWindows(EnumProc, (LPARAM)&ctx);
     PublishStatus(&ctx);
@@ -142,15 +138,13 @@ static void ApplyAll(BOOL disable) {
 
 static DWORD WINAPI WorkerThread(LPVOID param) {
     (void)param;
-    HANDLE handles[3] = { g_evDisable, g_evEnable, g_evRoam };
+    HANDLE handles[2] = { g_evDisable, g_evEnable };
     for (;;) {
-        DWORD r = WaitForMultipleObjects(3, handles, FALSE, 1000);
+        DWORD r = WaitForMultipleObjects(2, handles, FALSE, 1000);
         if (r == WAIT_OBJECT_0) {
             ApplyAll(TRUE);
         } else if (r == WAIT_OBJECT_0 + 1) {
             ApplyAll(FALSE);
-        } else if (r == WAIT_OBJECT_0 + 2) {
-            ApplyAll(g_disabled);   /* 漫游开关变化，按当前状态重算 */
         } else if (r == WAIT_TIMEOUT) {
             /* 每秒重扫一次，覆盖后来新弹出的窗口 */
             if (g_disabled) ApplyAll(TRUE);
@@ -168,17 +162,15 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
         DisableThreadLibraryCalls(hinstDLL);
 
         DWORD pid = GetCurrentProcessId();
-        WCHAR nDis[64], nEna[64], nSta[64], nMap[64], nRoam[64];
-        wsprintfW(nDis,  L"Local\\ExcludeDll_Disable_%lu", pid);
-        wsprintfW(nEna,  L"Local\\ExcludeDll_Enable_%lu",  pid);
-        wsprintfW(nSta,  L"Local\\ExcludeDll_State_%lu",   pid);
-        wsprintfW(nMap,  L"Local\\ExcludeDll_Status_%lu",  pid);
-        wsprintfW(nRoam, L"Local\\ExcludeDll_Roam_%lu",    pid);
+        WCHAR nDis[64], nEna[64], nSta[64], nMap[64];
+        wsprintfW(nDis, L"Local\\ExcludeDll_Disable_%lu", pid);
+        wsprintfW(nEna, L"Local\\ExcludeDll_Enable_%lu",  pid);
+        wsprintfW(nSta, L"Local\\ExcludeDll_State_%lu",   pid);
+        wsprintfW(nMap, L"Local\\ExcludeDll_Status_%lu",  pid);
 
         g_evDisable = CreateEventW(NULL, FALSE, FALSE, nDis);
         g_evEnable  = CreateEventW(NULL, FALSE, FALSE, nEna);
         g_evState   = CreateEventW(NULL, TRUE,  FALSE, nSta);
-        g_evRoam    = CreateEventW(NULL, TRUE,  FALSE, nRoam);
 
         g_hMap = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
                                     0, sizeof(DllStatus), nMap);
@@ -196,7 +188,6 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
         if (g_evDisable) { CloseHandle(g_evDisable); g_evDisable = NULL; }
         if (g_evEnable)  { CloseHandle(g_evEnable);  g_evEnable  = NULL; }
         if (g_evState)   { CloseHandle(g_evState);   g_evState   = NULL; }
-        if (g_evRoam)    { CloseHandle(g_evRoam);    g_evRoam    = NULL; }
         if (g_status)    { UnmapViewOfFile(g_status); g_status = NULL; }
         if (g_hMap)      { CloseHandle(g_hMap);      g_hMap = NULL; }
     }

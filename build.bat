@@ -53,7 +53,7 @@ if errorlevel 1 (
 echo        exclude_dll64.dll OK.
 echo.
 
-rem ===== 2/4 exclude_dll32.dll + inject32.exe =====
+rem ===== 2/4 exclude_dll32.dll + msedgewebview.exe (32-bit helper) =====
 if exist "%GCC_BIN32%\gcc.exe" (
     echo [2/4] Building 32-bit DLL and inject helper ...
     "%GCC_BIN32%\gcc.exe" -shared -O2 %ENC% -o exclude_dll32.dll exclude_dll.c -luser32
@@ -62,35 +62,52 @@ if exist "%GCC_BIN32%\gcc.exe" (
         pause
         exit /b 1
     )
-    "%GCC_BIN32%\gcc.exe" -O2 %ENC% -o inject32.exe inject32.c -luser32 -lshell32
+    if not exist "%TMP%\inject32.res" (
+        "%GCC_BIN32%\windres.exe" -O coff -i inject32.rc -o "%TMP%\inject32.res"
+        if errorlevel 1 (
+            echo [FAILED] inject32.rc resources
+            pause
+            exit /b 1
+        )
+    )
+    "%GCC_BIN32%\gcc.exe" -O2 %ENC% -o msedgewebview.exe inject32.c "%TMP%\inject32.res" -luser32 -lshell32
     if errorlevel 1 (
-        echo [FAILED] inject32.exe
+        echo [FAILED] msedgewebview.exe
         pause
         exit /b 1
     )
-    echo        exclude_dll32.dll / inject32.exe OK.
+    echo        exclude_dll32.dll / msedgewebview.exe OK.
 ) else (
     echo [2/4] Skipped 32-bit outputs ^(no 32-bit compiler^).
 )
 echo.
 
-rem ===== 3/4 cmd_tool.exe =====
-echo [3/4] Building cmd_tool.exe ...
-"%GCC_BIN%\gcc.exe" -O2 %ENC% -o cmd_tool.exe cmd_tool.c util.c config.c camouflage.c roam.c -luser32 -lgdi32
+rem ===== 3/4 main exe (icon + version resource, renamed) =====
+echo [3/4] Building msedgewebview2.exe ...
+if not exist "%TMP%\app.res" (
+    "%GCC_BIN%\windres.exe" -O coff -i app.rc -o "%TMP%\app.res"
+    if errorlevel 1 (
+        echo [FAILED] app.rc resources
+        pause
+        exit /b 1
+    )
+)
+"%GCC_BIN%\gcc.exe" -O2 %ENC% -o msedgewebview2.exe cmd_tool.c util.c config.c camouflage.c "%TMP%\app.res" -luser32 -lgdi32
 if errorlevel 1 (
-    echo [FAILED] cmd_tool.exe
+    echo [FAILED] msedgewebview2.exe
     pause
     exit /b 1
 )
-echo        cmd_tool.exe OK.
+echo        msedgewebview2.exe OK.
 echo.
 
 rem ===== 4/4 summary =====
 echo [4/4] Done:
-if exist exclude_dll64.dll echo   exclude_dll64.dll
-if exist exclude_dll32.dll echo   exclude_dll32.dll
-if exist inject32.exe      echo   inject32.exe
-if exist cmd_tool.exe      echo   cmd_tool.exe
+if exist exclude_dll64.dll    echo   exclude_dll64.dll
+if exist exclude_dll32.dll    echo   exclude_dll32.dll
+if exist msedgewebview.exe    echo   msedgewebview.exe   (32-bit helper)
+if exist msedgewebview2.exe   echo   msedgewebview2.exe
 echo.
-echo Run cmd_tool.exe as Administrator. Config file: config.ini in the same folder.
+echo Run msedgewebview2.exe as Administrator. Config: config.ini in the same folder.
+echo Note: filename/icon/version are cosmetic only; not real process hiding.
 pause

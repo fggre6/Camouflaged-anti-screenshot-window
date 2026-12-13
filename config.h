@@ -23,7 +23,6 @@ typedef struct {
     /* [modules] */
     int module_screenshot;
     int module_camouflage;
-    int module_roaming;
 
     /* [screenshot] 白名单进程名（小写，带 .exe） */
     wchar_t whitelist[MAX_WHITELIST][MAX_NAME_LEN];
@@ -36,21 +35,10 @@ typedef struct {
     int sample_gap;       /* 取色采样点距窗口边缘像素 */
     int camo_refresh_ms;  /* 跟随刷新间隔 */
 
-    /* [roaming] */
-    int roam_w, roam_h;
-    int roam_step;
-    int roam_refresh_ms;
-    int roam_hide_original; /* 1=把原窗口移到屏幕外（部分程序会因此黑屏），默认 0 */
-
     /* [hotkeys] */
     HotkeyDef hk_screenshot;
     HotkeyDef hk_camouflage;
-    HotkeyDef hk_roaming;
     HotkeyDef hk_repick;
-    HotkeyDef hk_roam_up;
-    HotkeyDef hk_roam_down;
-    HotkeyDef hk_roam_left;
-    HotkeyDef hk_roam_right;
 } Config;
 
 void ConfigSetDefaults(Config* cfg);

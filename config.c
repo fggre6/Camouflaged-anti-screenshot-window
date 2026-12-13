@@ -132,7 +132,6 @@ void ConfigSetDefaults(Config* cfg) {
 
     cfg->module_screenshot = 1;
     cfg->module_camouflage = 1;
-    cfg->module_roaming = 1;
 
     static const wchar_t* defWl[] = {
         L"explorer.exe", L"dwm.exe", L"textinputhost.exe", L"shellhost.exe",
@@ -153,20 +152,9 @@ void ConfigSetDefaults(Config* cfg) {
     cfg->sample_gap = 10;
     cfg->camo_refresh_ms = 200;
 
-    cfg->roam_w = 320;
-    cfg->roam_h = 240;
-    cfg->roam_step = 20;
-    cfg->roam_refresh_ms = 100;
-    cfg->roam_hide_original = 0;
-
     ConfigParseHotkey(L"CTRL+ALT+S", &cfg->hk_screenshot);
     ConfigParseHotkey(L"CTRL+ALT+C", &cfg->hk_camouflage);
-    ConfigParseHotkey(L"CTRL+ALT+R", &cfg->hk_roaming);
     ConfigParseHotkey(L"CTRL+ALT+W", &cfg->hk_repick);
-    ConfigParseHotkey(L"CTRL+ALT+UP", &cfg->hk_roam_up);
-    ConfigParseHotkey(L"CTRL+ALT+DOWN", &cfg->hk_roam_down);
-    ConfigParseHotkey(L"CTRL+ALT+LEFT", &cfg->hk_roam_left);
-    ConfigParseHotkey(L"CTRL+ALT+RIGHT", &cfg->hk_roam_right);
 }
 
 /* 以 UTF-8 读取整个文本文件，返回 malloc 的宽字符串 */
@@ -236,13 +224,13 @@ static void SetWhitelist(Config* cfg, const wchar_t* value) {
 }
 
 static void ApplyKey(Config* cfg, const wchar_t* section, const wchar_t* key, const wchar_t* value) {
+    (void)section;
     if (_wcsicmp(key, L"countdown") == 0) cfg->countdown = ParseInt(value, cfg->countdown);
     else if (_wcsicmp(key, L"log") == 0) cfg->log_enable = ParseInt(value, cfg->log_enable);
     else if (_wcsicmp(key, L"pause_exit") == 0) cfg->pause_exit = ParseInt(value, cfg->pause_exit);
 
     else if (_wcsicmp(key, L"screenshot") == 0) cfg->module_screenshot = ParseInt(value, cfg->module_screenshot);
     else if (_wcsicmp(key, L"camouflage") == 0) cfg->module_camouflage = ParseInt(value, cfg->module_camouflage);
-    else if (_wcsicmp(key, L"roaming") == 0) cfg->module_roaming = ParseInt(value, cfg->module_roaming);
 
     else if (_wcsicmp(key, L"whitelist") == 0) SetWhitelist(cfg, value);
 
@@ -250,24 +238,11 @@ static void ApplyKey(Config* cfg, const wchar_t* section, const wchar_t* key, co
     else if (_wcsicmp(key, L"tint_alpha") == 0) cfg->tint_alpha = ParseInt(value, cfg->tint_alpha);
     else if (_wcsicmp(key, L"tint_enable") == 0) cfg->tint_enable = ParseInt(value, cfg->tint_enable);
     else if (_wcsicmp(key, L"sample_gap") == 0) cfg->sample_gap = ParseInt(value, cfg->sample_gap);
-    else if (_wcsicmp(key, L"refresh_ms") == 0) {
-        if (_wcsicmp(section, L"roaming") == 0) cfg->roam_refresh_ms = ParseInt(value, cfg->roam_refresh_ms);
-        else cfg->camo_refresh_ms = ParseInt(value, cfg->camo_refresh_ms);
-    }
-
-    else if (_wcsicmp(key, L"width") == 0) cfg->roam_w = ParseInt(value, cfg->roam_w);
-    else if (_wcsicmp(key, L"height") == 0) cfg->roam_h = ParseInt(value, cfg->roam_h);
-    else if (_wcsicmp(key, L"step") == 0) cfg->roam_step = ParseInt(value, cfg->roam_step);
-    else if (_wcsicmp(key, L"hide_original") == 0) cfg->roam_hide_original = ParseInt(value, cfg->roam_hide_original);
+    else if (_wcsicmp(key, L"refresh_ms") == 0) cfg->camo_refresh_ms = ParseInt(value, cfg->camo_refresh_ms);
 
     else if (_wcsicmp(key, L"screenshot_toggle") == 0) ConfigParseHotkey(value, &cfg->hk_screenshot);
     else if (_wcsicmp(key, L"camouflage_toggle") == 0) ConfigParseHotkey(value, &cfg->hk_camouflage);
-    else if (_wcsicmp(key, L"roaming_toggle") == 0) ConfigParseHotkey(value, &cfg->hk_roaming);
     else if (_wcsicmp(key, L"target_repick") == 0) ConfigParseHotkey(value, &cfg->hk_repick);
-    else if (_wcsicmp(key, L"roam_up") == 0) ConfigParseHotkey(value, &cfg->hk_roam_up);
-    else if (_wcsicmp(key, L"roam_down") == 0) ConfigParseHotkey(value, &cfg->hk_roam_down);
-    else if (_wcsicmp(key, L"roam_left") == 0) ConfigParseHotkey(value, &cfg->hk_roam_left);
-    else if (_wcsicmp(key, L"roam_right") == 0) ConfigParseHotkey(value, &cfg->hk_roam_right);
     else LogInfo(L"配置中有未知项：%ls（已忽略）", key);
 }
 
@@ -282,14 +257,6 @@ static void ClampConfig(Config* cfg) {
     if (cfg->sample_gap > 200) cfg->sample_gap = 200;
     if (cfg->camo_refresh_ms < 50) cfg->camo_refresh_ms = 50;
     if (cfg->camo_refresh_ms > 5000) cfg->camo_refresh_ms = 5000;
-    if (cfg->roam_w < 40) cfg->roam_w = 40;
-    if (cfg->roam_h < 40) cfg->roam_h = 40;
-    if (cfg->roam_w > 4000) cfg->roam_w = 4000;
-    if (cfg->roam_h > 4000) cfg->roam_h = 4000;
-    if (cfg->roam_step < 1) cfg->roam_step = 1;
-    if (cfg->roam_step > 500) cfg->roam_step = 500;
-    if (cfg->roam_refresh_ms < 30) cfg->roam_refresh_ms = 30;
-    if (cfg->roam_refresh_ms > 2000) cfg->roam_refresh_ms = 2000;
 }
 
 BOOL ConfigLoad(const wchar_t* path, Config* cfg) {
@@ -297,7 +264,7 @@ BOOL ConfigLoad(const wchar_t* path, Config* cfg) {
 
     wchar_t* text = ReadUtf8File(path);
     if (!text) {
-        LogError(L"无法读取配置文件：%ls（将使用默认值：三模块全开）", path);
+        LogError(L"无法读取配置文件：%ls（将使用默认值：截图限制与光学迷彩开启）", path);
         return FALSE;
     }
 
