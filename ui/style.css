@@ -3,7 +3,8 @@
   --muted:#8a9099; --accent:#2f6fed; --ok:#1a9d5c; --shadow:0 1px 3px rgba(0,0,0,.06);
 }
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden}
+html,body{height:100%}
+body{font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);height:100%;display:flex;flex-direction:column;overflow:hidden}
 .topbar{height:56px;background:var(--card);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 20px;flex:0 0 auto}
 .brand{display:flex;align-items:center;gap:10px}
 .brand .dot{width:12px;height:12px;border-radius:50%;background:var(--accent)}
@@ -11,7 +12,10 @@ body{font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);co
 .status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
 .status .led{width:8px;height:8px;border-radius:50%;background:var(--muted)}
 .status.online .led{background:var(--ok)}
-main{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:20px}
+/* flex 子项必须 min-height:0 才能收缩并触发自身滚动，否则会被内容撑高、body 裁掉 */
+main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:20px;display:flex;flex-direction:column;gap:20px}
+/* 面板不参与 flex 收缩，保证按内容高度堆叠后由 main 滚动 */
+main > .panel{flex:0 0 auto}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);overflow:hidden}
 .panel-head{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
 .panel-head h2{font-size:15px;font-weight:600}

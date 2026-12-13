@@ -67,11 +67,15 @@ static bool LoadWebView2Loader() {
     if (!g_loader) g_loader = LoadLibraryW(L"WebView2Loader.dll");
     if (!g_loader) {
         GuiLog(L"ERROR", L"无法加载 WebView2Loader.dll");
+        MessageBoxW(NULL,
+            L"缺少 WebView2Loader.dll。\n\n请把 WebView2Loader.dll 放到本程序同一目录下再运行。",
+            L"无法启动", MB_ICONERROR | MB_OK);
         return false;
     }
     g_createEnv = (PFN_CreateEnv)GetProcAddress(g_loader, "CreateCoreWebView2EnvironmentWithOptions");
     if (!g_createEnv) {
         GuiLog(L"ERROR", L"WebView2Loader.dll 缺少 CreateCoreWebView2EnvironmentWithOptions");
+        MessageBoxW(NULL, L"WebView2Loader.dll 版本不匹配或已损坏。", L"无法启动", MB_ICONERROR | MB_OK);
         return false;
     }
     return true;
@@ -149,6 +153,18 @@ public:
         // 加载本地前端 index.html
         wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
         PathRemoveFileSpecW(dir);
+        std::wstring uiFile = std::wstring(dir) + L"\\ui\\index.html";
+        if (GetFileAttributesW(uiFile.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            GuiLog(L"ERROR", L"找不到 ui\\index.html");
+            MessageBoxW(NULL,
+                L"找不到界面文件 ui\\index.html。\n\n"
+                L"请确保下载后保持以下目录结构：\n"
+                L"  camouflage-gui.exe\n"
+                L"  WebView2Loader.dll\n"
+                L"  ui\\index.html、style.css、app.js",
+                L"缺少界面文件", MB_ICONERROR | MB_OK);
+            return hr;
+        }
         std::wstring url = std::wstring(L"file:///") + dir + L"/ui/index.html";
         for (size_t i = 0; i < url.size(); ++i) if (url[i] == L'\\') url[i] = L'/';
         g_webview->Navigate(url.c_str());
@@ -202,15 +218,32 @@ int GuiRun(HINSTANCE hInst, int nCmdShow) {
     wc.hIconSm = (HICON)LoadImageW(hInst, MAKEINTRESOURCE(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     RegisterClassExW(&wc);
 
+    // 依屏幕工作区确定初始大小：至少 1000x700，尽量占工作区 85%
+    RECT work; SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int ww = work.right - work.left, wh = work.bottom - work.top;
+    int cw = ww * 85 / 100, ch = wh * 88 / 100;
+    if (cw < 1000) cw = 1000;
+    if (ch < 700) ch = 700;
+    if (cw > ww) cw = ww;
+    if (ch > wh) ch = wh;
+    int cx = work.left + (ww - cw) / 2;
+    int cy = work.top + (wh - ch) / 2;
+
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"窗口管控中心",
-                             WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                             1100, 720, NULL, NULL, hInst, NULL);
+                             WS_OVERLAPPEDWINDOW, cx, cy, cw, ch, NULL, NULL, hInst, NULL);
     if (!g_hwnd) { CoUninitialize(); return 3; }
-    ShowWindow(g_hwnd, nCmdShow);
+    ShowWindow(g_hwnd, nCmdShow == SW_SHOWDEFAULT ? SW_SHOWNORMAL : nCmdShow);
     UpdateWindow(g_hwnd);
 
     HRESULT hr = g_createEnv(NULL, NULL, NULL, new EnvCreatedHandler());
-    if (FAILED(hr)) { GuiLog(L"ERROR", L"启动 WebView2 环境失败"); }
+    if (FAILED(hr)) {
+        GuiLog(L"ERROR", L"启动 WebView2 环境失败");
+        MessageBoxW(NULL,
+            L"无法启动 WebView2 环境。\n\n"
+            L"通常是因为系统缺少 Microsoft Edge WebView2 运行时。\n"
+            L"请安装 WebView2 Runtime（微软官网免费下载）后重试。",
+            L"缺少 WebView2 运行时", MB_ICONERROR | MB_OK);
+    }
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {

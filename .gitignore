@@ -21,5 +21,8 @@ RedPanda-CPP/
 # WebView2 运行时生成的用户数据目录
 *.exe.WebView2/
 
+# 构建输出目录（CI 打包用，不入库）
+dist/
+
 # WorkBuddy 工作区元数据
 .workbuddy/

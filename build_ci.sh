@@ -56,5 +56,21 @@ echo "[4/5] camouflage-gui.exe (GUI skeleton, WebView2)"
     -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lshlwapi -luuid
 cp vendor/webview2/WebView2Loader.dll .
 
-echo "[5/5] Done"
-ls -lh msedgewebview2.exe camouflage-gui.exe exclude_dll64.dll 2>/dev/null || true
+echo "[5/5] 组装可直接运行的 dist 目录"
+rm -rf dist && mkdir -p dist/ui
+cp msedgewebview2.exe msedgewebview.exe exclude_dll32.dll exclude_dll64.dll dist/ 2>/dev/null || true
+cp camouflage-gui.exe WebView2Loader.dll dist/
+cp ui/index.html ui/style.css ui/app.js dist/ui/
+# 附带一份默认配置，首次运行即读取
+[ -f config.ini ] && cp config.ini dist/ || true
+cat > dist/运行说明.txt <<'EOF'
+运行方法：
+1. 请先把整个 dist 文件夹解压到磁盘（不要直接在压缩包里双击运行）。
+2. 双击 camouflage-gui.exe 启动图形界面。
+3. 必须与本文件同目录存在：WebView2Loader.dll 和 ui 文件夹。
+4. 需要系统已安装 Microsoft Edge WebView2 运行时（Win10/11 一般已内置）。
+5. 以管理员身份运行才能处理高权限程序。
+EOF
+
+echo "Done"
+ls -lh dist/ 2>/dev/null || true
