@@ -31,7 +31,8 @@ static std::vector<std::wstring> g_pendingMsgs;  // WebView2 就绪前缓存的 
 void GuiPostJson(const wchar_t* json) {
     if (!json) return;
     if (g_webview) {
-        g_webview->PostWebMessageAsJson(json);
+        HRESULT hr = g_webview->PostWebMessageAsJson(json);
+        if (FAILED(hr)) GuiLog(L"ERROR", L"PostWebMessageAsJson 失败");
     } else {
         g_pendingMsgs.push_back(json);   // WebView2 就绪前缓存
     }

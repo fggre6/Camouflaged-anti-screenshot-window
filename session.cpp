@@ -655,6 +655,16 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         return;
     }
 
+    if (cmd == L"hello") {
+        // 前端主动握手：回 ready + 全量初始数据，避免依赖后端推送时机
+        static bool greeted = false;
+        if (!greeted) { LogInfo(L"前端已连接"); greeted = true; }
+        Post(L"{\"event\":\"ready\"}");
+        Post(ConfigJson());
+        SessionPushSnapshot();
+        return;
+    }
+
     if (cmd == L"ping") {
         Post(L"{\"event\":\"pong\",\"ok\":true}");
         return;

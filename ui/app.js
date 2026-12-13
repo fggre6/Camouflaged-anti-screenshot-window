@@ -32,16 +32,20 @@
     });
   }
 
-  window.addEventListener('message', function (e) {
+  // WebView2 的 PostWebMessageAsJson 是从 window.chrome.webview 的 message 事件送达的，
+  // 不是 window 的 message 事件（后者用于 iframe postMessage）。两处都监听以兼容。
+  function onHostMessage(e) {
     var d = e.data;
     if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { return; } }
     if (!d || !d.event) return;
     switch (d.event) {
       case 'ready':
+        markConnected();
         setOnline(true, '已连接'); appendLog('[系统] 控制层已就绪');
         post({ cmd: 'getLog' });
         break;
       case 'pong':
+        markConnected();
         setOnline(true, '连接正常'); appendLog('[系统] 连接测试通过'); break;
       case 'processList':
         candidates = d.processes || [];
@@ -61,7 +65,13 @@
       case 'error':
         appendLog('[错误] ' + (d.message || '未知错误')); break;
     }
-  });
+  }
+
+  // 关键：WebView2 下行消息在 window.chrome.webview 上派发；同时兼容 window message。
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', onHostMessage);
+  }
+  window.addEventListener('message', onHostMessage);
 
   function renderCandidates() {
     var host = document.getElementById('candidateList');
@@ -179,6 +189,27 @@
     if (q) q.value = c.quick || '';
   }
 
+  /* 主动握手：页面加载完成时后端可能还没注册好桥，或 ready 消息已提前发丢。
+     因此前端主动发 hello，后端收到后回 ready+config+sessions 全量初始数据。
+     若短时间内仍未连上则重试，直到收到 ready 为止。 */
+  var handshakeTimer = null;
+  var connected = false;
+  function markConnected() {
+    connected = true;
+    if (handshakeTimer) { clearInterval(handshakeTimer); handshakeTimer = null; }
+  }
+  function startHandshake() {
+    if (!window.chrome || !window.chrome.webview) return;   // 非 WebView 环境（本地预览）
+    var tries = 0;
+    function send() {
+      if (connected) return;
+      post({ cmd: 'hello' });
+      if (++tries > 30 && handshakeTimer) { clearInterval(handshakeTimer); handshakeTimer = null; }
+    }
+    send();
+    handshakeTimer = setInterval(send, 300);
+  }
+
   var btnSaveCfg = document.getElementById('btnSaveCfg');
   if (btnSaveCfg) btnSaveCfg.addEventListener('click', function () {
     function val(id) { var e = document.getElementById(id); return e ? (e.type === 'checkbox' ? (e.checked ? 1 : 0) : e.value) : ''; }
@@ -194,4 +225,11 @@
       quick: val('cfg_quick') || ''
     });
   });
+
+  // 页面就绪后开始主动握手
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startHandshake);
+  } else {
+    startHandshake();
+  }
 })();
