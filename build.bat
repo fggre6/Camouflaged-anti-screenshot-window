@@ -43,9 +43,14 @@ rem -finput-charset=UTF-8        source files are UTF-8
 rem -fwide-exec-charset=UTF-16LE wide strings become UTF-16 (native Windows)
 set "ENC=-finput-charset=UTF-8 -fexec-charset=UTF-8 -fwide-exec-charset=UTF-16LE"
 
+rem ===== Static runtime =====
+rem 静态链接 MinGW 运行时，产物不再依赖 libgcc_s_*.dll / libstdc++-6.dll /
+rem libwinpthread-1.dll，单文件即可运行（DLL 注入到别的进程后也不会缺库）。
+set "STATIC=-static -static-libgcc -static-libstdc++"
+
 rem ===== 1/4 exclude_dll64.dll =====
 echo [1/4] Building exclude_dll64.dll ...
-"%GCC_BIN%\gcc.exe" -shared -O2 %ENC% -o exclude_dll64.dll exclude_dll.c -luser32
+"%GCC_BIN%\gcc.exe" -shared -O2 %ENC% %STATIC% -o exclude_dll64.dll exclude_dll.c -luser32
 if errorlevel 1 (
     echo [FAILED] exclude_dll64.dll
     pause
@@ -57,7 +62,7 @@ echo.
 rem ===== 2/4 exclude_dll32.dll + msedgewebview.exe (32-bit helper) =====
 if exist "%GCC_BIN32%\gcc.exe" (
     echo [2/4] Building 32-bit DLL and inject helper ...
-    "%GCC_BIN32%\gcc.exe" -shared -O2 %ENC% -o exclude_dll32.dll exclude_dll.c -luser32
+    "%GCC_BIN32%\gcc.exe" -shared -O2 %ENC% %STATIC% -o exclude_dll32.dll exclude_dll.c -luser32
     if errorlevel 1 (
         echo [FAILED] exclude_dll32.dll
         pause
@@ -71,7 +76,7 @@ if exist "%GCC_BIN32%\gcc.exe" (
             exit /b 1
         )
     )
-    "%GCC_BIN32%\gcc.exe" -O2 %ENC% -o msedgewebview.exe inject32.c "%TMP%\inject32.res" -luser32 -lshell32
+    "%GCC_BIN32%\gcc.exe" -O2 %ENC% %STATIC% -o msedgewebview.exe inject32.c "%TMP%\inject32.res" -luser32 -lshell32
     if errorlevel 1 (
         echo [FAILED] msedgewebview.exe
         pause
@@ -93,7 +98,7 @@ if not exist "%TMP%\app.res" (
         exit /b 1
     )
 )
-"%GCC_BIN%\gcc.exe" -O2 %ENC% -o msedgewebview2.exe cmd_tool.c util.c config.c camouflage.c "%TMP%\app.res" -luser32 -lgdi32
+"%GCC_BIN%\gcc.exe" -O2 %ENC% %STATIC% -o msedgewebview2.exe cmd_tool.c util.c config.c camouflage.c "%TMP%\app.res" -luser32 -lgdi32
 if errorlevel 1 (
     echo [FAILED] msedgewebview2.exe
     pause
@@ -112,7 +117,7 @@ echo.
 rem ===== 5/5 GUI skeleton (WebView2, optional) =====
 if exist "%BIN_GPP%" (
     echo [5/5] Building camouflage-gui.exe ...
-    "%BIN_GPP%" -O2 -std=c++17 -mwindows %ENC% -Ivendor/webview2 -o camouflage-gui.exe cmd_tool_gui.cpp gui.cpp session.cpp camo_multi.cpp util.c config.c camouflage.c "%TMP%\app.res" -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lshlwapi -luuid
+    "%BIN_GPP%" -O2 -std=c++17 -mwindows %ENC% %STATIC% -Ivendor/webview2 -o camouflage-gui.exe cmd_tool_gui.cpp gui.cpp session.cpp camo_multi.cpp util.c config.c camouflage.c "%TMP%\app.res" -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lshlwapi -luuid
     if errorlevel 1 (
         echo [WARN] GUI build failed, console build still OK.
     ) else (
