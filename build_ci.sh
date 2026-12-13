@@ -42,22 +42,49 @@ echo "[2/5] exclude_dll32.dll + msedgewebview.exe (32-bit)"
 # 只通过绝对路径/带前缀命令定位 i686 工具链，不改变全局 PATH。
 CC32="${CC32:-}"
 WINDRES32="${WINDRES32:-}"
-if [ -z "$CC32" ]; then
-    for cand in i686-w64-mingw32-gcc /mingw32/bin/gcc.exe /mingw32/bin/i686-w64-mingw32-gcc.exe; do
-        if command -v "$cand" >/dev/null 2>&1; then CC32="$cand"; break; fi
+# i686 工具链根目录：CI 的 MSYS2 shell 是 /mingw32；Git Bash 下是 $MSYS2_ROOT/mingw32。
+# 优先用环境变量，再回退常见位置。
+I686_ROOT=""
+for d in /mingw32 "${MSYS2_ROOT:-/c/msys64}/mingw32" "/c/msys64/mingw32"; do
+    if [ -d "$d/bin" ]; then I686_ROOT="$d"; break; fi
+done
+echo "  i686 工具链根：${I686_ROOT:-<未找到>}"
+if [ -z "$CC32" ] && [ -n "$I686_ROOT" ]; then
+    # 只从 i686 目录取 gcc，绝不 command -v gcc（那会抓到 64 位的）
+    for name in i686-w64-mingw32-gcc.exe gcc.exe; do
+        if [ -x "$I686_ROOT/bin/$name" ]; then CC32="$I686_ROOT/bin/$name"; break; fi
     done
 fi
-if [ -z "$WINDRES32" ]; then
-    for cand in i686-w64-mingw32-windres /mingw32/bin/windres.exe /mingw32/bin/i686-w64-mingw32-windres.exe; do
-        if command -v "$cand" >/dev/null 2>&1; then WINDRES32="$cand"; break; fi
+if [ -z "$WINDRES32" ] && [ -n "$I686_ROOT" ]; then
+    # 优先带前缀名；MSYS2 的 i686 包里 windres 通常就叫 windres.exe
+    for name in i686-w64-mingw32-windres.exe windres.exe; do
+        if [ -x "$I686_ROOT/bin/$name" ]; then WINDRES32="$I686_ROOT/bin/$name"; break; fi
     done
 fi
-if [ -n "$CC32" ] && command -v "$CC32" >/dev/null 2>&1; then
+echo "  32-bit CC32=${CC32:-<none>}  WINDRES32=${WINDRES32:-<none>}"
+# 32 位产物是可选项：只影响对 32 位目标进程的注入。工具链不完整时跳过，不让整个 CI 失败。
+if [ -n "$CC32" ] && [ -n "$WINDRES32" ] && [ -x "$WINDRES32" ]; then
+    # i686 的 gcc 需要它自己的 bin 在 PATH 里才能找到 as/cpp。
+    # 仅在这一段临时前置，构建完立刻恢复，避免影响后面的 64 位目标。
+    SAVE_PATH="$PATH"
+    if [ -n "$I686_ROOT" ]; then export PATH="$I686_ROOT/bin:$PATH"; fi
+    set +e
     "$CC32" -static -shared -O2 $ENC -o exclude_dll32.dll exclude_dll.c -luser32
+    rc1=$?
     "$WINDRES32" -O coff -i inject32.rc -o .build_tmp/inject32.res
+    rc2=$?
     "$CC32" -static -O2 $ENC -o msedgewebview.exe inject32.c .build_tmp/inject32.res -luser32 -lshell32
+    rc3=$?
+    set -e
+    export PATH="$SAVE_PATH"
+    if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ] || [ $rc3 -ne 0 ]; then
+        echo "  WARN: 32-bit 构建失败（dll=$rc1 res=$rc2 exe=$rc3），跳过 32 位产物，64 位功能不受影响"
+        rm -f exclude_dll32.dll msedgewebview.exe
+    else
+        echo "  exclude_dll32.dll / msedgewebview.exe OK"
+    fi
 else
-    echo "WARN: 32-bit compiler not found, 32-bit targets skipped"
+    echo "  WARN: 32-bit 工具链不完整，跳过 32 位产物（64 位功能不受影响）"
 fi
 
 echo "[3/5] msedgewebview2.exe (console, current working tool)"
