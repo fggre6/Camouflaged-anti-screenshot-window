@@ -56,6 +56,25 @@ static void Trim(wchar_t* s) {
     }
 }
 
+/* 可移植分词：不依赖 wcstok（MinGW C11 版是 3 参数，RedPanda GCC 是 2 参数）。
+   用法：wchar_t* ctx = NULL; wchar_t* t = TokNext(&ctx, L"+"); 之后循环 TokNext(&ctx, L"+")。
+   会原地用 \0 分隔 token，语义与经典 strtok/2 参数 wcstok 一致。 */
+static wchar_t* TokNext(wchar_t** ctx, const wchar_t* delim) {
+    if (!ctx || !*ctx) return NULL;
+    wchar_t* p = *ctx;
+    while (*p && wcschr(delim, *p)) p++;      /* 跳过分隔符 */
+    if (*p == 0) { *ctx = NULL; return NULL; }
+    wchar_t* start = p;
+    while (*p && !wcschr(delim, *p)) p++;     /* 找 token 结尾 */
+    if (*p == 0) {
+        *ctx = NULL;
+    } else {
+        *p = 0;
+        *ctx = p + 1;
+    }
+    return start;
+}
+
 static UINT KeyNameToVk(const wchar_t* name) {
     for (size_t i = 0; i < sizeof(g_keys) / sizeof(g_keys[0]); i++) {
         if (_wcsicmp(g_keys[i].name, name) == 0) return g_keys[i].vk;
@@ -80,13 +99,14 @@ BOOL ConfigParseHotkey(const wchar_t* text, HotkeyDef* out) {
     for (wchar_t* p = buf; *p; p++) *p = (wchar_t)towupper(*p);
 
     UINT mods = 0;
-    wchar_t* tok = wcstok(buf, L"+");
+    wchar_t* ctx = NULL;
+    wchar_t* tok = TokNext(&ctx, L"+");
     wchar_t* lastKey = NULL;
 
     while (tok) {
         Trim(tok);
         if (tok[0] == 0) {
-            tok = wcstok(NULL, L"+");
+            tok = TokNext(&ctx, L"+");
             continue;
         }
 
@@ -94,7 +114,7 @@ BOOL ConfigParseHotkey(const wchar_t* text, HotkeyDef* out) {
         if (vk != 0) {
             /* 视为按键；如果后面还有 token，说明按键不在最后，按错误处理 */
             lastKey = tok;
-            wchar_t* next = wcstok(NULL, L"+");
+            wchar_t* next = TokNext(&ctx, L"+");
             if (next) {
                 LogError(L"快捷键写法无效：%ls（按键 %ls 必须放在最后）", text, tok);
                 return FALSE;
@@ -111,7 +131,7 @@ BOOL ConfigParseHotkey(const wchar_t* text, HotkeyDef* out) {
             LogError(L"快捷键写法无效：%ls（无法识别的部分：%ls）", text, tok);
             return FALSE;
         }
-        tok = wcstok(NULL, L"+");
+        tok = TokNext(&ctx, L"+");
     }
 
     if (!lastKey || out->vk == 0) {
@@ -209,7 +229,8 @@ static void SetWhitelist(Config* cfg, const wchar_t* value) {
     wcsncpy(buf, value, 1023);
     buf[1023] = 0;
 
-    wchar_t* tok = wcstok(buf, L",");
+    wchar_t* ctx = NULL;
+    wchar_t* tok = TokNext(&ctx, L",");
     while (tok && cfg->whitelist_count < MAX_WHITELIST) {
         Trim(tok);
         if (tok[0]) {
@@ -219,7 +240,7 @@ static void SetWhitelist(Config* cfg, const wchar_t* value) {
             for (wchar_t* p = dst; *p; p++) *p = (wchar_t)towlower(*p);
             cfg->whitelist_count++;
         }
-        tok = wcstok(NULL, L",");
+        tok = TokNext(&ctx, L",");
     }
 }
 

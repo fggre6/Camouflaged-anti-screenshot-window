@@ -15,19 +15,29 @@ ENC="-finput-charset=UTF-8 -fexec-charset=UTF-8 -fwide-exec-charset=UTF-16LE"
 WV2INC="-Ivendor/webview2"
 GUI_SRC="gui.cpp"
 
-echo "[1/4] exclude_dll64.dll"
+echo "[1/5] exclude_dll64.dll"
 "$CC" -shared -O2 $ENC -o exclude_dll64.dll exclude_dll.c -luser32
 
-echo "[2/4] exclude_dll32.dll + msedgewebview.exe (32-bit)"
-# MINGW64 环境用 i686 前缀交叉编译器；CI 安装时一并准备。
+echo "[2/5] exclude_dll32.dll + msedgewebview.exe (32-bit)"
+# MSYS2 的 i686 工具链装在 /mingw32/bin，MINGW64 环境下默认不在 PATH，
+# 显式加入 PATH 并尝试多种命令名（带前缀 / 裸命令）。
+if [ -d /mingw32/bin ]; then
+    export PATH="/mingw32/bin:$PATH"
+fi
 CC32="${CC32:-i686-w64-mingw32-gcc}"
 WINDRES32="${WINDRES32:-i686-w64-mingw32-windres}"
+if ! command -v "$CC32" >/dev/null 2>&1 && [ -x /mingw32/bin/gcc.exe ]; then
+    CC32="/mingw32/bin/gcc.exe"
+fi
+if ! command -v "$WINDRES32" >/dev/null 2>&1 && [ -x /mingw32/bin/windres.exe ]; then
+    WINDRES32="/mingw32/bin/windres.exe"
+fi
 if command -v "$CC32" >/dev/null 2>&1; then
     "$CC32" -shared -O2 $ENC -o exclude_dll32.dll exclude_dll.c -luser32
     "$WINDRES32" -O coff -i inject32.rc -o .build_tmp/inject32.res
     "$CC32" -O2 $ENC -o msedgewebview.exe inject32.c .build_tmp/inject32.res -luser32 -lshell32
 else
-    echo "WARN: $CC32 not found, 32-bit targets skipped"
+    echo "WARN: 32-bit compiler not found, 32-bit targets skipped"
 fi
 
 echo "[3/5] msedgewebview2.exe (console, current working tool)"
