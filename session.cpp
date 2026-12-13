@@ -351,6 +351,36 @@ static std::wstring GetStr(const std::wstring& json, const wchar_t* key) {
     return json.substr(p, e - p);
 }
 
+/* 取带引号的字符串字段，允许值内部含逗号（如 quick 名单）。
+   "key":"value with, commas" → value with, commas */
+static std::wstring GetQuoted(const std::wstring& json, const wchar_t* key) {
+    std::wstring k = std::wstring(L"\"") + key + L"\"";
+    size_t p = json.find(k);
+    if (p == std::wstring::npos) return L"";
+    p = json.find(L':', p);
+    if (p == std::wstring::npos) return L"";
+    p++;
+    while (p < json.size() && json[p] != L'\"') p++;   // 找到起始引号
+    if (p >= json.size()) return L"";
+    p++;
+    size_t e = json.find(L'\"', p);                     // 结束引号（名单里不含引号）
+    if (e == std::wstring::npos) e = json.size();
+    return json.substr(p, e - p);
+}
+
+/* 极简 JSON 取整数字段 */
+static int GetInt(const std::wstring& json, const wchar_t* key, int def) {
+    std::wstring k = std::wstring(L"\"") + key + L"\"";
+    size_t p = json.find(k);
+    if (p == std::wstring::npos) return def;
+    p = json.find(L':', p);
+    if (p == std::wstring::npos) return def;
+    p++;
+    while (p < json.size() && (json[p] < L'0' || json[p] > L'9') && json[p] != L'-') p++;
+    if (p >= json.size()) return def;
+    return wcstol(json.c_str() + p, NULL, 10);
+}
+
 /* 极简 JSON 取 pids 数组 */
 static std::vector<DWORD> GetPids(const std::wstring& json) {
     std::vector<DWORD> v;
@@ -389,6 +419,27 @@ static std::wstring ReadLogTail(size_t maxBytes = 16384) {
     CloseHandle(h);
     buf.resize(read);
     return Utf8ToWide(buf);
+}
+
+/* 当前配置的 JSON 快照（供前端填充表单） */
+static std::wstring ConfigJson(void) {
+    std::wstring j = L"{\"event\":\"config\",\"hide_taskbar\":";
+    j += std::to_wstring(g_cfg ? g_cfg->default_hide_taskbar : 1);
+    j += L",\"block_screenshot\":" + std::to_wstring(g_cfg ? g_cfg->default_block_screenshot : 1);
+    j += L",\"webview_protect\":" + std::to_wstring(g_cfg ? g_cfg->webview_protect : 1);
+    j += L",\"base_alpha\":" + std::to_wstring(g_cfg ? g_cfg->base_alpha : 200);
+    j += L",\"tint_alpha\":" + std::to_wstring(g_cfg ? g_cfg->tint_alpha : 70);
+    j += L",\"tint_enable\":" + std::to_wstring(g_cfg ? g_cfg->tint_enable : 1);
+    j += L",\"refresh_ms\":" + std::to_wstring(g_cfg ? g_cfg->camo_refresh_ms : 200);
+    j += L",\"quick\":\"";
+    if (g_cfg) {
+        for (int i = 0; i < g_cfg->quick_count; ++i) {
+            if (i) j += L",";
+            j += JsonEscape(g_cfg->quick[i]);
+        }
+    }
+    j += L"\"}";
+    return j;
 }
 
 /* ============ 命令处理 ============ */
@@ -509,6 +560,67 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         return;
     }
 
+    if (cmd == L"toggleScreenshot") {
+        std::wstring pidsRaw = GetStr(json, L"pid");
+        DWORD pid = wcstoul(pidsRaw.c_str(), NULL, 10);
+        Session* s = FindSession(pid);
+        if (!s || !s->injected) {
+            Post(L"{\"event\":\"error\",\"message\":\"会话不存在\"}");
+            return;
+        }
+        BOOL want = !s->screenshotOn;
+        BOOL ok = InjectSetScreenshot(pid, want);
+        if (ok) {
+            s->screenshotOn = want;
+            LogInfo(L"PID %lu 防截图切换为 %ls", pid, want ? L"开" : L"关");
+        } else {
+            Post(L"{\"event\":\"error\",\"message\":\"切换防截图失败\"}");
+        }
+        SessionPushSnapshot();
+        return;
+    }
+
+    if (cmd == L"getConfig") {
+        Post(ConfigJson());
+        return;
+    }
+
+    if (cmd == L"saveConfig") {
+        if (!g_cfg) { Post(L"{\"event\":\"error\",\"message\":\"配置未初始化\"}"); return; }
+        // 从前端表单字段更新内存配置
+        g_cfg->default_hide_taskbar     = GetInt(json, L"hide_taskbar", g_cfg->default_hide_taskbar);
+        g_cfg->default_block_screenshot = GetInt(json, L"block_screenshot", g_cfg->default_block_screenshot);
+        g_cfg->webview_protect          = GetInt(json, L"webview_protect", g_cfg->webview_protect);
+        g_cfg->base_alpha   = GetInt(json, L"base_alpha", g_cfg->base_alpha);
+        g_cfg->tint_alpha   = GetInt(json, L"tint_alpha", g_cfg->tint_alpha);
+        g_cfg->tint_enable  = GetInt(json, L"tint_enable", g_cfg->tint_enable);
+        g_cfg->camo_refresh_ms = GetInt(json, L"refresh_ms", g_cfg->camo_refresh_ms);
+        std::wstring quick = GetQuoted(json, L"quick");
+        ConfigSetQuickList(g_cfg, quick.c_str());
+
+        wchar_t cfgPath[MAX_PATH];
+        GetExeSibling(L"config.ini", cfgPath, MAX_PATH);
+        BOOL saved = ConfigSave(cfgPath, g_cfg);
+        if (!saved) { Post(L"{\"event\":\"error\",\"message\":\"配置写入失败\"}"); return; }
+
+        // 热加载生效：前端窗口防截图随开关切换
+        GuiSetCaptureExcluded((BOOL)g_cfg->webview_protect);
+
+        // 对现有会话按新的默认防截图状态刷新
+        for (size_t i = 0; i < g_sessions.size(); ++i) {
+            Session& s = g_sessions[i];
+            BOOL want = g_cfg->default_block_screenshot;
+            if (s.screenshotOn != want) {
+                if (InjectSetScreenshot(s.pid, want)) s.screenshotOn = want;
+            }
+        }
+        LogInfo(L"配置已保存并热加载：%ls", cfgPath);
+        Post(L"{\"event\":\"configReloaded\",\"ok\":true}");
+        Post(ConfigJson());
+        SessionPushSnapshot();
+        return;
+    }
+
     if (cmd == L"getLog") {
         std::wstring text = ReadLogTail();
         std::wstring out = L"{\"event\":\"log\",\"text\":\"" + JsonEscape(text) + L"\"}";
@@ -520,6 +632,12 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         Post(L"{\"event\":\"pong\",\"ok\":true}");
         return;
     }
+}
+
+void SessionOnGuiReady(void) {
+    if (g_cfg && g_cfg->webview_protect) GuiSetCaptureExcluded(TRUE);
+    Post(ConfigJson());
+    SessionPushSnapshot();
 }
 
 void SessionInit(Config* cfg) { g_cfg = cfg; }

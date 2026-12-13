@@ -41,6 +41,20 @@
     </div>
   </section>
 
+  <section class="panel">
+    <div class="panel-head"><h2>配置（保存后立即生效，无需重启）</h2><button id="btnSaveCfg" class="primary">保存并热加载</button></div>
+    <div class="cfg-grid">
+      <label><input type="checkbox" id="cfg_hide_taskbar"> 注入后默认隐藏任务栏图标</label>
+      <label><input type="checkbox" id="cfg_block_screenshot"> 注入后默认防截图</label>
+      <label><input type="checkbox" id="cfg_webview_protect"> 前端窗口自身防截图</label>
+      <label><input type="checkbox" id="cfg_tint_enable"> 启用光学迷彩着色层</label>
+      <label>整体透明度 <input type="number" id="cfg_base_alpha" min="20" max="255"></label>
+      <label>着色层透明度 <input type="number" id="cfg_tint_alpha" min="0" max="255"></label>
+      <label>刷新间隔(ms) <input type="number" id="cfg_refresh_ms" min="50" max="5000"></label>
+      <label class="full">快捷注入名单（逗号分隔，切到前台自动注入）<input type="text" id="cfg_quick" placeholder="notepad.exe,calc.exe"></label>
+    </div>
+  </section>
+
   <section class="panel log-panel">
     <div class="panel-head"><h2>日志</h2><button id="btnLog">刷新日志</button></div>
     <pre id="logView" class="log-view">（点击“刷新日志”加载）</pre>

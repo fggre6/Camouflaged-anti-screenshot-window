@@ -49,6 +49,7 @@ int WINAPI wWinMainImpl(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     GuiSetLogSink(GuiLogSink);
     SessionInit(&g_cfg);
 
+    // 前端窗口自身防截图（在 GUI 创建窗口后由消息桥应用；这里记录初值由 saveConfig/ready 触发）
     int ret = GuiRun(hInst, nCmdShow);
 
     LogInfo(L"==== GUI 退出（%d）====", ret);

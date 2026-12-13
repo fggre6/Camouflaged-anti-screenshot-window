@@ -153,6 +153,11 @@ void ConfigSetDefaults(Config* cfg) {
     cfg->module_screenshot = 1;
     cfg->module_camouflage = 1;
 
+    cfg->default_hide_taskbar = 1;
+    cfg->default_block_screenshot = 1;
+    cfg->webview_protect = 1;
+    cfg->quick_count = 0;
+
     static const wchar_t* defWl[] = {
         L"explorer.exe", L"dwm.exe", L"textinputhost.exe", L"shellhost.exe",
         L"startmenuexperiencehost.exe", L"searchhost.exe", L"lockapp.exe",
@@ -244,6 +249,26 @@ static void SetWhitelist(Config* cfg, const wchar_t* value) {
     }
 }
 
+static void SetNameList(wchar_t dst[MAX_QUICK][MAX_NAME_LEN], int* count, int maxCount,
+                        const wchar_t* value) {
+    *count = 0;
+    wchar_t buf[2048];
+    wcsncpy(buf, value, 2047);
+    buf[2047] = 0;
+    wchar_t* ctx = buf;
+    wchar_t* tok = TokNext(&ctx, L",");
+    while (tok && *count < maxCount) {
+        Trim(tok);
+        if (tok[0]) {
+            wcsncpy(dst[*count], tok, MAX_NAME_LEN - 1);
+            dst[*count][MAX_NAME_LEN - 1] = 0;
+            for (wchar_t* p = dst[*count]; *p; p++) *p = (wchar_t)towlower(*p);
+            (*count)++;
+        }
+        tok = TokNext(&ctx, L",");
+    }
+}
+
 static void ApplyKey(Config* cfg, const wchar_t* section, const wchar_t* key, const wchar_t* value) {
     (void)section;
     if (_wcsicmp(key, L"countdown") == 0) cfg->countdown = ParseInt(value, cfg->countdown);
@@ -252,6 +277,11 @@ static void ApplyKey(Config* cfg, const wchar_t* section, const wchar_t* key, co
 
     else if (_wcsicmp(key, L"screenshot") == 0) cfg->module_screenshot = ParseInt(value, cfg->module_screenshot);
     else if (_wcsicmp(key, L"camouflage") == 0) cfg->module_camouflage = ParseInt(value, cfg->module_camouflage);
+
+    else if (_wcsicmp(key, L"hide_taskbar") == 0) cfg->default_hide_taskbar = ParseInt(value, cfg->default_hide_taskbar);
+    else if (_wcsicmp(key, L"block_screenshot") == 0) cfg->default_block_screenshot = ParseInt(value, cfg->default_block_screenshot);
+    else if (_wcsicmp(key, L"webview_protect") == 0) cfg->webview_protect = ParseInt(value, cfg->webview_protect);
+    else if (_wcsicmp(key, L"quick") == 0) SetNameList(cfg->quick, &cfg->quick_count, MAX_QUICK, value);
 
     else if (_wcsicmp(key, L"whitelist") == 0) SetWhitelist(cfg, value);
 
@@ -367,4 +397,87 @@ BOOL ConfigGetExeName(DWORD pid, wchar_t* out, size_t cch) {
     wcsncpy(out, base, cch - 1);
     out[cch - 1] = 0;
     return TRUE;
+}
+
+/* ============ 写回配置（前端保存 → 热加载） ============ */
+static void SaveLine(HANDLE h, const wchar_t* line) {
+    char buf[4096];
+    int n = WideCharToMultiByte(CP_UTF8, 0, line, -1, buf, (int)sizeof(buf), NULL, NULL);
+    if (n > 1) {
+        DWORD written = 0;
+        WriteFile(h, buf, (DWORD)(n - 1), &written, NULL);
+    }
+    WriteFile(h, "\r\n", 2, NULL, NULL);
+}
+
+static void SaveInt(HANDLE h, const wchar_t* key, int val) {
+    wchar_t line[256];
+    swprintf(line, 256, L"%ls=%d", key, val);
+    SaveLine(h, line);
+}
+
+static void SaveStr(HANDLE h, const wchar_t* key, const wchar_t* val) {
+    wchar_t line[4096];
+    swprintf(line, 4096, L"%ls=%ls", key, val);
+    SaveLine(h, line);
+}
+
+static void SaveList(HANDLE h, const wchar_t* key,
+                     const wchar_t (*items)[MAX_NAME_LEN], int rows, int count) {
+    if (count > rows) count = rows;
+    wchar_t line[4096];
+    wcsncpy(line, key, 4095);
+    line[4095] = 0;
+    for (int i = 0; i < count; i++) {
+        wcscat(line, i == 0 ? L"=" : L",");
+        wchar_t tmp[MAX_NAME_LEN + 1];
+        wcsncpy(tmp, items[i], MAX_NAME_LEN); tmp[MAX_NAME_LEN] = 0;
+        wcscat(line, tmp);
+    }
+    if (count == 0) wcscat(line, L"=");
+    SaveLine(h, line);
+}
+
+BOOL ConfigSave(const wchar_t* path, const Config* cfg) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    const char bom[] = "\xEF\xBB\xBF";
+    DWORD w = 0; WriteFile(h, bom, 3, &w, NULL);
+
+    SaveLine(h, L"; 配置文件（UTF-8，前端保存后热加载，无需重启）");
+    SaveLine(h, L"[general]");
+    SaveInt(h, L"countdown", cfg->countdown);
+    SaveInt(h, L"log", cfg->log_enable);
+    SaveInt(h, L"pause_exit", cfg->pause_exit);
+
+    SaveLine(h, L"[modules]");
+    SaveInt(h, L"screenshot", cfg->module_screenshot);
+    SaveInt(h, L"camouflage", cfg->module_camouflage);
+
+    SaveLine(h, L"[gui]");
+    SaveInt(h, L"hide_taskbar", cfg->default_hide_taskbar);
+    SaveInt(h, L"block_screenshot", cfg->default_block_screenshot);
+    SaveInt(h, L"webview_protect", cfg->webview_protect);
+
+    SaveLine(h, L"[quick]");
+    SaveList(h, L"quick", cfg->quick, MAX_QUICK, cfg->quick_count);
+
+    SaveLine(h, L"[screenshot]");
+    SaveList(h, L"whitelist", cfg->whitelist, MAX_WHITELIST, cfg->whitelist_count);
+
+    SaveLine(h, L"[camouflage]");
+    SaveInt(h, L"base_alpha", cfg->base_alpha);
+    SaveInt(h, L"tint_alpha", cfg->tint_alpha);
+    SaveInt(h, L"tint_enable", cfg->tint_enable);
+    SaveInt(h, L"sample_gap", cfg->sample_gap);
+    SaveInt(h, L"refresh_ms", cfg->camo_refresh_ms);
+
+    CloseHandle(h);
+    return TRUE;
+}
+
+int ConfigSetQuickList(Config* cfg, const wchar_t* csv) {
+    SetNameList(cfg->quick, &cfg->quick_count, MAX_QUICK, csv);
+    return cfg->quick_count;
 }

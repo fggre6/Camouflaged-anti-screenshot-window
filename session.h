@@ -14,6 +14,9 @@ void SessionHandleCommand(const wchar_t* json);
 /* 主动推送当前会话快照给前端。 */
 void SessionPushSnapshot(void);
 
+/* WebView2 就绪后调用：应用前端防截图初值并推送配置/快照。 */
+void SessionOnGuiReady(void);
+
 /* 退出时恢复所有会话（任务栏图标等）。 */
 void SessionShutdown(void);
 

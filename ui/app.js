@@ -51,6 +51,11 @@
         break;
       case 'sessions':
         sessions = d.sessions || []; renderSessions(); break;
+      case 'config':
+        fillConfig(d); break;
+      case 'configReloaded':
+        appendLog('[系统] 配置已保存并热加载，无需重启');
+        break;
       case 'log':
         logView.textContent = d.text || ''; logView.scrollTop = logView.scrollHeight; break;
       case 'error':
@@ -91,6 +96,7 @@
         '<div class="session-flags">' +
         '<span class="tag ' + (s.screenshot ? 'on' : '') + '">防截图' + (s.screenshot ? '开' : '关') + '</span> ' +
         '<span class="tag ' + (s.taskbarHidden ? 'on' : '') + '">任务栏隐藏</span> ' +
+        '<button class="toggle-shot" data-shot="' + s.pid + '">' + (s.screenshot ? '关闭防截图' : '开启防截图') + '</button> ' +
         '<button class="danger" data-remove="' + s.pid + '">移除</button></div></div>';
       if (s.windows && s.windows.length) {
         html += '<div class="windows">';
@@ -114,6 +120,12 @@
       b.addEventListener('click', function () {
         var pid = parseInt(b.getAttribute('data-remove'), 10);
         post({ cmd: 'removeTarget', pid: pid });
+      });
+    });
+    Array.prototype.forEach.call(sessionList.querySelectorAll('[data-shot]'), function (b) {
+      b.addEventListener('click', function () {
+        var pid = parseInt(b.getAttribute('data-shot'), 10);
+        post({ cmd: 'toggleScreenshot', pid: pid });
       });
     });
     // 窗口控制按钮：还原并切换 / 最大化 / 最小化 / 隐藏
@@ -143,5 +155,37 @@
   });
   document.getElementById('btnLog').addEventListener('click', function () {
     post({ cmd: 'getLog' });
+  });
+
+  function fillConfig(c) {
+    var map = {
+      cfg_hide_taskbar: c.hide_taskbar, cfg_block_screenshot: c.block_screenshot,
+      cfg_webview_protect: c.webview_protect, cfg_base_alpha: c.base_alpha,
+      cfg_tint_alpha: c.tint_alpha, cfg_tint_enable: c.tint_enable, cfg_refresh_ms: c.refresh_ms
+    };
+    Object.keys(map).forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      if (el.type === 'checkbox') el.checked = !!map[id];
+      else el.value = map[id];
+    });
+    var q = document.getElementById('cfg_quick');
+    if (q) q.value = c.quick || '';
+  }
+
+  var btnSaveCfg = document.getElementById('btnSaveCfg');
+  if (btnSaveCfg) btnSaveCfg.addEventListener('click', function () {
+    function val(id) { var e = document.getElementById(id); return e ? (e.type === 'checkbox' ? (e.checked ? 1 : 0) : e.value) : ''; }
+    post({
+      cmd: 'saveConfig',
+      hide_taskbar: parseInt(val('cfg_hide_taskbar'), 10) || 0,
+      block_screenshot: parseInt(val('cfg_block_screenshot'), 10) || 0,
+      webview_protect: parseInt(val('cfg_webview_protect'), 10) || 0,
+      base_alpha: parseInt(val('cfg_base_alpha'), 10) || 200,
+      tint_alpha: parseInt(val('cfg_tint_alpha'), 10) || 70,
+      tint_enable: parseInt(val('cfg_tint_enable'), 10) || 0,
+      refresh_ms: parseInt(val('cfg_refresh_ms'), 10) || 200,
+      quick: val('cfg_quick') || ''
+    });
   });
 })();

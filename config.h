@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #define MAX_WHITELIST  32
+#define MAX_QUICK      64
 #define MAX_NAME_LEN   64
 
 typedef struct {
@@ -23,6 +24,15 @@ typedef struct {
     /* [modules] */
     int module_screenshot;
     int module_camouflage;
+
+    /* [gui] 图形前端默认行为 */
+    int default_hide_taskbar;     /* 注入后默认隐藏任务栏图标 */
+    int default_block_screenshot; /* 注入后默认防截图 */
+    int webview_protect;          /* 前端窗口自身防截图 */
+
+    /* [quick] 快捷注入名单（小写进程名，带 .exe） */
+    wchar_t quick[MAX_QUICK][MAX_NAME_LEN];
+    int     quick_count;
 
     /* [screenshot] 白名单进程名（小写，带 .exe） */
     wchar_t whitelist[MAX_WHITELIST][MAX_NAME_LEN];
@@ -45,6 +55,12 @@ void ConfigSetDefaults(Config* cfg);
 
 /* 读取配置文件；失败时保留默认值并返回 FALSE */
 BOOL ConfigLoad(const wchar_t* path, Config* cfg);
+
+/* 把配置写回 UTF-8 INI 文件（供前端保存后热加载使用） */
+BOOL ConfigSave(const wchar_t* path, const Config* cfg);
+
+/* 设置快捷注入名单（逗号分隔，转小写），返回条目数 */
+int ConfigSetQuickList(Config* cfg, const wchar_t* csv);
 
 /* 解析 "CTRL+ALT+S" 这类写法；失败时写日志并返回 FALSE */
 BOOL ConfigParseHotkey(const wchar_t* text, HotkeyDef* out);

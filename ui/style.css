@@ -26,6 +26,12 @@ button.primary:hover{background:#245cd0}
 .empty p{font-size:14px;color:#666}
 .empty span{font-size:12px}
 .log-view{font-family:Consolas,monospace;font-size:12px;line-height:1.6;padding:14px 18px;max-height:200px;overflow:auto;color:#444;white-space:pre-wrap;word-break:break-all}
+.cfg-grid{padding:16px 18px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px;font-size:13px}
+.cfg-grid label{display:flex;align-items:center;gap:8px}
+.cfg-grid label.full{grid-column:1 / -1;flex-direction:column;align-items:stretch;gap:6px}
+.cfg-grid input[type=number],.cfg-grid input[type=text]{padding:6px 8px;border:1px solid var(--line);border-radius:6px;font:inherit;font-size:13px}
+.cfg-grid input[type=number]{width:90px}
+button.toggle-shot{padding:4px 10px;font-size:12px}
 button.accent{background:#1a9d5c;color:#fff;border-color:#1a9d5c}
 button.accent:hover{background:#168550}
 button.danger{color:#c0392b;border-color:#e6c4bf;padding:4px 10px;font-size:12px}

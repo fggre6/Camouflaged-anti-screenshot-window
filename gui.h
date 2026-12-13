@@ -15,4 +15,7 @@ void GuiPostJson(const wchar_t* json);
 /* 注册日志回调：GUI 内部诊断转给主程序日志系统。 */
 void GuiSetLogSink(GuiLogFn fn);
 
+/* 设置前端宿主窗口自身的防截图（WDA_EXCLUDEFROMCAPTURE）。 */
+void GuiSetCaptureExcluded(BOOL exclude);
+
 #endif

@@ -48,6 +48,15 @@ static ICoreWebView2Environment* g_env = NULL;
 static ICoreWebView2Controller*  g_controller = NULL;
 static HWND                      g_hwnd = NULL;
 
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+void GuiSetCaptureExcluded(BOOL exclude) {
+    if (!g_hwnd || !IsWindow(g_hwnd)) return;
+    BOOL ok = SetWindowDisplayAffinity(g_hwnd, exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+    if (ok) GuiLog(L"INFO", exclude ? L"前端窗口已防截图" : L"前端窗口防截图已关闭");
+}
+
 static bool LoadWebView2Loader() {
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(NULL, path, MAX_PATH);
@@ -149,6 +158,7 @@ public:
         for (size_t i = 0; i < g_pendingMsgs.size(); ++i)
             g_webview->PostWebMessageAsJson(g_pendingMsgs[i].c_str());
         g_pendingMsgs.clear();
+        SessionOnGuiReady();
         g_webview->PostWebMessageAsJson(L"{\"event\":\"ready\"}");
         return S_OK;
     }
