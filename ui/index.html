@@ -51,7 +51,10 @@
       <label>整体透明度 <input type="number" id="cfg_base_alpha" min="20" max="255"></label>
       <label>着色层透明度 <input type="number" id="cfg_tint_alpha" min="0" max="255"></label>
       <label>刷新间隔(ms) <input type="number" id="cfg_refresh_ms" min="50" max="5000"></label>
-      <label class="full">快捷注入名单（逗号分隔，切到前台自动注入）<input type="text" id="cfg_quick" placeholder="notepad.exe,calc.exe"></label>
+      <label class="full">快捷注入名单（逗号分隔，切到前台自动注入；写 exe 名，如 notepad.exe）<input type="text" id="cfg_quick" placeholder="notepad.exe,calc.exe"></label>
+      <label class="full">一键隐藏快捷键（留空=不启用；例如 CTRL+ALT+H）<input type="text" id="cfg_hide_all_hotkey" placeholder="CTRL+ALT+H"></label>
+      <label><input type="checkbox" id="cfg_hide_all_screenshot"> 一键隐藏时开启防截图</label>
+      <label><input type="checkbox" id="cfg_hide_all_camouflage"> 一键隐藏时开启光学迷彩</label>
     </div>
   </section>
 

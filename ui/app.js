@@ -174,11 +174,14 @@
     post({ cmd: 'getLog' });
   });
 
+  var quickDraft = '';       // 快捷名单输入框最近一次输入值（含输入法组合中文本），防点击保存时组合被取消导致误清空
+
   function fillConfig(c) {
     var map = {
       cfg_hide_taskbar: c.hide_taskbar, cfg_block_screenshot: c.block_screenshot,
       cfg_webview_protect: c.webview_protect, cfg_base_alpha: c.base_alpha,
-      cfg_tint_alpha: c.tint_alpha, cfg_tint_enable: c.tint_enable, cfg_refresh_ms: c.refresh_ms
+      cfg_tint_alpha: c.tint_alpha, cfg_tint_enable: c.tint_enable, cfg_refresh_ms: c.refresh_ms,
+      cfg_hide_all_screenshot: c.hide_all_screenshot, cfg_hide_all_camouflage: c.hide_all_camouflage
     };
     Object.keys(map).forEach(function (id) {
       var el = document.getElementById(id);
@@ -187,7 +190,9 @@
       else el.value = map[id];
     });
     var q = document.getElementById('cfg_quick');
-    if (q) q.value = c.quick || '';
+    if (q) { q.value = c.quick || ''; quickDraft = q.value; }
+    var hk = document.getElementById('cfg_hide_all_hotkey');
+    if (hk) hk.value = c.hide_all_hotkey || '';
   }
 
   /* 主动握手：页面加载完成时后端可能还没注册好桥，或 ready 消息已提前发丢。
@@ -211,9 +216,19 @@
     handshakeTimer = setInterval(send, 300);
   }
 
+  var cfgQuickInput = document.getElementById('cfg_quick');
+  if (cfgQuickInput) {
+    ['input', 'compositionend', 'change'].forEach(function (ev) {
+      cfgQuickInput.addEventListener(ev, function () { quickDraft = cfgQuickInput.value; });
+    });
+  }
+
   var btnSaveCfg = document.getElementById('btnSaveCfg');
   if (btnSaveCfg) btnSaveCfg.addEventListener('click', function () {
     function val(id) { var e = document.getElementById(id); return e ? (e.type === 'checkbox' ? (e.checked ? 1 : 0) : e.value) : ''; }
+    // 中文输入法组合状态下直接点保存，输入框的值可能被浏览器取消成空；此时回退到最近一次输入草稿
+    var qv = val('cfg_quick');
+    if (!qv && quickDraft) qv = quickDraft;
     post({
       cmd: 'saveConfig',
       hide_taskbar: parseInt(val('cfg_hide_taskbar'), 10) || 0,
@@ -223,7 +238,10 @@
       tint_alpha: parseInt(val('cfg_tint_alpha'), 10) || 70,
       tint_enable: parseInt(val('cfg_tint_enable'), 10) || 0,
       refresh_ms: parseInt(val('cfg_refresh_ms'), 10) || 200,
-      quick: val('cfg_quick') || ''
+      hide_all_screenshot: parseInt(val('cfg_hide_all_screenshot'), 10) || 0,
+      hide_all_camouflage: parseInt(val('cfg_hide_all_camouflage'), 10) || 0,
+      hide_all_hotkey: val('cfg_hide_all_hotkey') || '',
+      quick: qv || ''
     });
   });
 

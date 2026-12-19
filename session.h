@@ -17,6 +17,9 @@ void SessionPushSnapshot(void);
 /* WebView2 就绪后调用：应用前端防截图初值并推送配置/快照。 */
 void SessionOnGuiReady(void);
 
+/* 一键隐藏热键触发：最小化控制窗口与全部被控窗口，并按配置开启防截图/迷彩。 */
+void SessionTriggerHideAll(void);
+
 /* 退出时恢复所有会话（任务栏图标等）。 */
 void SessionShutdown(void);
 

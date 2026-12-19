@@ -18,4 +18,10 @@ void GuiSetLogSink(GuiLogFn fn);
 /* 设置前端宿主窗口自身的防截图（WDA_EXCLUDEFROMCAPTURE）。 */
 void GuiSetCaptureExcluded(BOOL exclude);
 
+/* 注册/更新“一键最小化并隐藏”全局热键；enable=FALSE 表示注销。返回是否成功。 */
+BOOL GuiSetHideAllHotkey(UINT mods, UINT vk, BOOL enable);
+
+/* 最小化控制窗口自身（热键触发时用）。 */
+void GuiMinimizeSelf(void);
+
 #endif

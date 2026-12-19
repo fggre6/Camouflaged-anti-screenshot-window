@@ -29,6 +29,8 @@ typedef struct {
     int default_hide_taskbar;     /* 注入后默认隐藏任务栏图标 */
     int default_block_screenshot; /* 注入后默认防截图 */
     int webview_protect;          /* 前端窗口自身防截图 */
+    int hide_all_screenshot;      /* 一键隐藏时顺带对全部会话开启防截图 */
+    int hide_all_camouflage;      /* 一键隐藏时顺带对全部被控窗口开启光学迷彩 */
 
     /* [quick] 快捷注入名单（小写进程名，带 .exe） */
     wchar_t quick[MAX_QUICK][MAX_NAME_LEN];
@@ -49,6 +51,7 @@ typedef struct {
     HotkeyDef hk_screenshot;
     HotkeyDef hk_camouflage;
     HotkeyDef hk_repick;
+    HotkeyDef hk_hide_all;        /* 一键最小化隐藏控制窗口与全部被控窗口 */
 } Config;
 
 void ConfigSetDefaults(Config* cfg);

@@ -52,6 +52,79 @@ typedef struct {
     BOOL  disable;
 } ApplyCtx;
 
+/* 设置显示亲和性（防截图）。
+   Windows 不支持对“WS_EX_LAYERED + UpdateLayeredWindow”型分层窗口（WPF AllowsTransparency 等）
+   直接设置 WDA：SetWindowDisplayAffinity 返回 FALSE（错误码 8）。
+   做法：在本进程内子类化该窗口，让窗口线程在一次消息处理内完成
+   “去掉 WS_EX_LAYERED → 设置亲和性 → 恢复 WS_EX_LAYERED”。
+   WPF 的窗口过程会在 WM_STYLECHANGING 中强行保留 WS_EX_LAYERED，因此钩子在原窗口过程之后改写 styleNew。
+   实测亲和性保留，且 UpdateLayeredWindow 仍正常。钩子保留（消息全部转发给原过程），避免与队列里的消息竞态。 */
+#define WM_APP_SET_AFFINITY (WM_APP + 0x5A1)
+#define AFF_MAX_HOOKS 16
+typedef struct {
+    HWND      hwnd;
+    WNDPROC   orig;
+    LONG_PTR  overrideEx;
+    volatile LONG overrideActive;
+} AffinityHook;
+static AffinityHook g_affHooks[AFF_MAX_HOOKS];
+
+static AffinityHook* AffFind(HWND h) {
+    for (int i = 0; i < AFF_MAX_HOOKS; ++i)
+        if (g_affHooks[i].hwnd == h) return &g_affHooks[i];
+    return NULL;
+}
+
+static LRESULT CALLBACK AffinityHookProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
+    AffinityHook* hk = AffFind(h);
+    if (!hk || !hk->orig) return DefWindowProcW(h, msg, wParam, lParam);
+    if (msg == WM_STYLECHANGING && lParam && (int)wParam == GWL_EXSTYLE && hk->overrideActive) {
+        LRESULT r = CallWindowProcW(hk->orig, h, msg, wParam, lParam);
+        ((STYLESTRUCT*)lParam)->styleNew = hk->overrideEx;
+        return r;
+    }
+    if (msg == WM_APP_SET_AFFINITY) {
+        DWORD affinity = (DWORD)wParam;
+        LONG_PTR curEx = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if (SetWindowDisplayAffinity(h, affinity)) return 1;
+        if (!(curEx & WS_EX_LAYERED)) return 0;
+        hk->overrideEx = curEx & ~WS_EX_LAYERED;
+        hk->overrideActive = 1;
+        SetWindowLongPtrW(h, GWL_EXSTYLE, hk->overrideEx);
+        BOOL ok = SetWindowDisplayAffinity(h, affinity);
+        hk->overrideActive = 0;
+        SetWindowLongPtrW(h, GWL_EXSTYLE, curEx);
+        return ok ? 1 : 0;
+    }
+    return CallWindowProcW(hk->orig, h, msg, wParam, lParam);
+}
+
+static BOOL SetAffinityCompat(HWND hWnd, DWORD affinity) {
+    if (SetWindowDisplayAffinity(hWnd, affinity)) return TRUE;
+    DWORD err = GetLastError();
+    LONG_PTR ex = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
+    if (!(ex & WS_EX_LAYERED)) { SetLastError(err); return FALSE; }
+    AffinityHook* hk = AffFind(hWnd);
+    if (!hk) {
+        int slot = -1;
+        for (int i = 0; i < AFF_MAX_HOOKS; ++i)
+            if (!g_affHooks[i].hwnd) { slot = i; break; }
+        if (slot < 0) { SetLastError(err); return FALSE; }
+        hk = &g_affHooks[slot];
+        hk->orig = NULL; hk->overrideEx = 0; hk->overrideActive = 0; hk->hwnd = hWnd;
+        SetLastError(0);
+        LONG_PTR old = SetWindowLongPtrW(hWnd, GWLP_WNDPROC, (LONG_PTR)AffinityHookProc);
+        if (!old) { hk->hwnd = NULL; SetLastError(err); return FALSE; }
+        hk->orig = (WNDPROC)old;
+    }
+    DWORD_PTR res = 0;
+    LRESULT sr = SendMessageTimeoutW(hWnd, WM_APP_SET_AFFINITY, (WPARAM)affinity, 0,
+                                     SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &res);
+    if (sr && res) return TRUE;
+    SetLastError(err);
+    return FALSE;
+}
+
 static BOOL CALLBACK EnumProc(HWND hWnd, LPARAM lParam) {
     ApplyCtx* ctx = (ApplyCtx*)lParam;
 
@@ -77,7 +150,7 @@ static BOOL CALLBACK EnumProc(HWND hWnd, LPARAM lParam) {
     }
 
     if (!ctx->disable) {
-        if (SetWindowDisplayAffinity(hWnd, WDA_NONE)) {
+        if (SetAffinityCompat(hWnd, WDA_NONE)) {
             ctx->success++;
         } else {
             ctx->failed++;
@@ -86,10 +159,10 @@ static BOOL CALLBACK EnumProc(HWND hWnd, LPARAM lParam) {
         return TRUE;
     }
 
-    if (!SetWindowDisplayAffinity(hWnd, WDA_EXCLUDEFROMCAPTURE)) {
+    if (!SetAffinityCompat(hWnd, WDA_EXCLUDEFROMCAPTURE)) {
         DWORD err = GetLastError();
         /* 旧系统不支持 EXCLUDEFROMCAPTURE，退回 WDA_MONITOR（Win7+ 可用） */
-        if (SetWindowDisplayAffinity(hWnd, WDA_MONITOR)) {
+        if (SetAffinityCompat(hWnd, WDA_MONITOR)) {
             ctx->unsupported++;
         } else {
             ctx->failed++;
@@ -125,6 +198,15 @@ static void ApplyAll(BOOL disable) {
     ctx.pid = GetCurrentProcessId();
 
     ctx.disable = disable;
+
+    /* 清理已销毁窗口对应的子类化槽位，避免句柄被复用后匹配到旧钩子 */
+    for (int i = 0; i < AFF_MAX_HOOKS; ++i) {
+        if (g_affHooks[i].hwnd && !IsWindow(g_affHooks[i].hwnd)) {
+            g_affHooks[i].hwnd = NULL;
+            g_affHooks[i].orig = NULL;
+            g_affHooks[i].overrideActive = 0;
+        }
+    }
 
     EnumWindows(EnumProc, (LPARAM)&ctx);
     PublishStatus(&ctx);

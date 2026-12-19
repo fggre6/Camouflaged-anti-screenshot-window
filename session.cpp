@@ -456,7 +456,11 @@ static std::wstring ConfigJson(void) {
     j += L",\"tint_alpha\":" + std::to_wstring(g_cfg ? g_cfg->tint_alpha : 70);
     j += L",\"tint_enable\":" + std::to_wstring(g_cfg ? g_cfg->tint_enable : 1);
     j += L",\"refresh_ms\":" + std::to_wstring(g_cfg ? g_cfg->camo_refresh_ms : 200);
-    j += L",\"quick\":\"";
+    j += L",\"hide_all_screenshot\":" + std::to_wstring(g_cfg ? g_cfg->hide_all_screenshot : 1);
+    j += L",\"hide_all_camouflage\":" + std::to_wstring(g_cfg ? g_cfg->hide_all_camouflage : 1);
+    j += L",\"hide_all_hotkey\":\"";
+    if (g_cfg && g_cfg->hk_hide_all.valid) j += JsonEscape(g_cfg->hk_hide_all.raw);
+    j += L"\",\"quick\":\"";
     if (g_cfg) {
         for (int i = 0; i < g_cfg->quick_count; ++i) {
             if (i) j += L",";
@@ -668,8 +672,30 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         g_cfg->tint_alpha   = GetInt(json, L"tint_alpha", g_cfg->tint_alpha);
         g_cfg->tint_enable  = GetInt(json, L"tint_enable", g_cfg->tint_enable);
         g_cfg->camo_refresh_ms = GetInt(json, L"refresh_ms", g_cfg->camo_refresh_ms);
-        std::wstring quick = GetQuoted(json, L"quick");
-        ConfigSetQuickList(g_cfg, quick.c_str());
+        g_cfg->hide_all_screenshot = GetInt(json, L"hide_all_screenshot", g_cfg->hide_all_screenshot);
+        g_cfg->hide_all_camouflage = GetInt(json, L"hide_all_camouflage", g_cfg->hide_all_camouflage);
+
+        // quick：只有消息里确实带了这个字段才更新。
+        // 若前端消息缺少 quick（异常/旧版前端/输入法组合态等），绝不能把名单清空。
+        if (json.find(L"\"quick\"") != std::wstring::npos) {
+            std::wstring quick = GetQuoted(json, L"quick");
+            ConfigSetQuickList(g_cfg, quick.c_str());
+        }
+
+        // 一键隐藏快捷键：留空=注销；格式错误保持原值并提示
+        if (json.find(L"\"hide_all_hotkey\"") != std::wstring::npos) {
+            std::wstring hkRaw = GetQuoted(json, L"hide_all_hotkey");
+            if (hkRaw.empty()) {
+                ZeroMemory(&g_cfg->hk_hide_all, sizeof(g_cfg->hk_hide_all));
+            } else {
+                HotkeyDef parsed;
+                if (ConfigParseHotkey(hkRaw.c_str(), &parsed)) {
+                    g_cfg->hk_hide_all = parsed;
+                } else {
+                    Post(L"{\"event\":\"error\",\"message\":\"一键隐藏快捷键格式无效（示例：CTRL+ALT+H）\"}");
+                }
+            }
+        }
 
         wchar_t cfgPath[MAX_PATH];
         GetExeSibling(L"config.ini", cfgPath, MAX_PATH);
@@ -680,6 +706,13 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         // 迷彩着色层的截图限制属于各自目标窗口，不能跟 webview_protect 绑定：
         // 它必须在每个会话防截图状态变化时按目标窗口逐个同步（见下方与 toggleScreenshot）。
         GuiSetCaptureExcluded((BOOL)g_cfg->webview_protect);
+
+        // 重新注册一键隐藏热键
+        if (!GuiSetHideAllHotkey(g_cfg->hk_hide_all.valid ? g_cfg->hk_hide_all.mods : 0,
+                                 g_cfg->hk_hide_all.vk,
+                                 g_cfg->hk_hide_all.valid ? TRUE : FALSE)) {
+            Post(L"{\"event\":\"error\",\"message\":\"一键隐藏快捷键注册失败（可能已被其他程序占用）\"}");
+        }
 
         // 对现有会话按新的默认防截图状态刷新，并同步其迷彩着色层的捕获排除状态
         {
@@ -725,10 +758,21 @@ void SessionHandleCommand(const wchar_t* jsonText) {
 }
 
 /* ============ 后台前台扫描 + 快捷注入 ============ */
-static bool IsInQuickList(const wchar_t* exeLower) {
+/* 名单项匹配进程名：不区分大小写；名单里只写 “pcl2” 也能匹配 “pcl2.exe” */
+static bool QuickNameMatches(const wchar_t* entry, const wchar_t* exeName) {
+    if (!entry || !exeName || !entry[0] || !exeName[0]) return false;
+    if (_wcsicmp(entry, exeName) == 0) return true;
+    size_t n = wcslen(entry);
+    if (n >= 4 && _wcsicmp(entry + n - 4, L".exe") == 0) return false;   // 已带 .exe 的精确比较就够了
+    wchar_t withExt[MAX_NAME_LEN + 8];
+    swprintf(withExt, MAX_NAME_LEN + 8, L"%ls.exe", entry);
+    return _wcsicmp(withExt, exeName) == 0;
+}
+
+static bool IsInQuickList(const wchar_t* exeName) {
     if (!g_cfg) return false;
     for (int i = 0; i < g_cfg->quick_count; ++i)
-        if (_wcsicmp(g_cfg->quick[i], exeLower) == 0) return true;
+        if (QuickNameMatches(g_cfg->quick[i], exeName)) return true;
     return false;
 }
 
@@ -775,7 +819,70 @@ static DWORD WINAPI ScanThread(LPVOID) {
 void SessionOnGuiReady(void) {
     if (g_cfg && g_cfg->webview_protect)
         GuiSetCaptureExcluded(TRUE);   // 仅前端窗口自身；迷彩着色层按各目标窗口状态单独同步
+    if (g_cfg)
+        GuiSetHideAllHotkey(g_cfg->hk_hide_all.valid ? g_cfg->hk_hide_all.mods : 0,
+                            g_cfg->hk_hide_all.vk,
+                            g_cfg->hk_hide_all.valid ? TRUE : FALSE);
     Post(ConfigJson());
+    SessionPushSnapshot();
+}
+
+/* 一键隐藏：立即把控制窗口与所有被控窗口切到最小化/隐藏状态（不论之前是什么状态），
+   然后按配置对全部会话开启防截图、为所有被控窗口开启光学迷彩。 */
+void SessionTriggerHideAll(void) {
+    if (!g_cfg) return;
+    LogInfo(L"一键隐藏已触发：最小化全部窗口，防截图=%d 迷彩=%d",
+            g_cfg->hide_all_screenshot, g_cfg->hide_all_camouflage);
+
+    struct HideItem { DWORD pid; std::vector<HWND> wins; };
+    std::vector<HideItem> items;
+    {
+        SessLock lk;
+        for (size_t i = 0; i < g_sessions.size(); ++i) {
+            HideItem it; it.pid = g_sessions[i].pid;
+            for (size_t k = 0; k < g_sessions[i].windows.size(); ++k)
+                it.wins.push_back(g_sessions[i].windows[k].hwnd);
+            items.push_back(it);
+        }
+    }
+
+    // 1) 被控窗口全部最小化（已隐藏的保持隐藏，已最小化的不动）
+    for (size_t i = 0; i < items.size(); ++i) {
+        for (size_t k = 0; k < items[i].wins.size(); ++k) {
+            HWND h = items[i].wins[k];
+            if (!h || !IsWindow(h)) continue;
+            if (!IsWindowVisible(h)) continue;          // 已是隐藏状态
+            if (!IsIconic(h)) ShowWindow(h, SW_MINIMIZE);
+        }
+    }
+
+    // 2) 可选：对所有会话开启防截图，并同步其迷彩着色层的捕获排除
+    if (g_cfg->hide_all_screenshot) {
+        for (size_t i = 0; i < items.size(); ++i) {
+            BOOL ok = InjectSetScreenshot(items[i].pid, TRUE);
+            if (ok) {
+                SessLock lk;
+                Session* s = FindSession(items[i].pid);
+                if (s) s->screenshotOn = TRUE;
+            }
+            for (size_t k = 0; k < items[i].wins.size(); ++k)
+                CamoMultiSetWindowCaptureExcluded(items[i].wins[k], TRUE);
+        }
+    }
+
+    // 3) 可选：为所有被控窗口开启光学迷彩
+    if (g_cfg->hide_all_camouflage) {
+        for (size_t i = 0; i < items.size(); ++i)
+            for (size_t k = 0; k < items[i].wins.size(); ++k) {
+                HWND h = items[i].wins[k];
+                if (!h || !IsWindow(h)) continue;
+                if (!CamoMultiIsActive(h) && !CamoMultiEnable(h, g_cfg))
+                    LogError(L"一键隐藏：窗口 HWND=%llu 开启迷彩失败", (unsigned long long)h);
+            }
+    }
+
+    // 4) 最小化控制窗口自身
+    GuiMinimizeSelf();
     SessionPushSnapshot();
 }
 

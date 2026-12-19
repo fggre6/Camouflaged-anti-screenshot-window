@@ -76,6 +76,31 @@ void GuiSetCaptureExcluded(BOOL exclude) {
     if (ok) GuiLog(L"INFO", exclude ? L"前端窗口已防截图" : L"前端窗口防截图已关闭");
 }
 
+#ifndef MOD_NOREPEAT
+#define MOD_NOREPEAT 0x4000
+#endif
+static const int HOTKEY_ID_HIDE_ALL = 0x4801;
+static BOOL g_hideAllRegistered = FALSE;
+
+BOOL GuiSetHideAllHotkey(UINT mods, UINT vk, BOOL enable) {
+    if (!g_hwnd || !IsWindow(g_hwnd)) return FALSE;
+    if (g_hideAllRegistered) {
+        UnregisterHotKey(g_hwnd, HOTKEY_ID_HIDE_ALL);
+        g_hideAllRegistered = FALSE;
+    }
+    if (!enable) return TRUE;
+    if (!RegisterHotKey(g_hwnd, HOTKEY_ID_HIDE_ALL, mods | MOD_NOREPEAT, vk)) {
+        GuiLog(L"ERROR", L"注册一键隐藏快捷键失败（可能已被其他程序占用）");
+        return FALSE;
+    }
+    g_hideAllRegistered = TRUE;
+    return TRUE;
+}
+
+void GuiMinimizeSelf(void) {
+    if (g_hwnd && IsWindow(g_hwnd)) ShowWindow(g_hwnd, SW_MINIMIZE);
+}
+
 static bool LoadWebView2Loader() {
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(NULL, path, MAX_PATH);
@@ -236,6 +261,12 @@ HRESULT EnvCreatedHandler::Invoke(HRESULT hr, ICoreWebView2Environment* env) {
 /* ---------------- Win32 宿主窗口 ---------------- */
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_HOTKEY:
+        if ((int)wp == HOTKEY_ID_HIDE_ALL) {
+            SessionTriggerHideAll();
+            return 0;
+        }
+        break;
     case WM_GUI_POST_JSON: {
         wchar_t* json = (wchar_t*)lp;
         if (json) { PostJsonOnUiThread(json); free(json); }

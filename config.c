@@ -156,6 +156,8 @@ void ConfigSetDefaults(Config* cfg) {
     cfg->default_hide_taskbar = 1;
     cfg->default_block_screenshot = 1;
     cfg->webview_protect = 1;
+    cfg->hide_all_screenshot = 1;
+    cfg->hide_all_camouflage = 1;
     cfg->quick_count = 0;
 
     static const wchar_t* defWl[] = {
@@ -180,6 +182,7 @@ void ConfigSetDefaults(Config* cfg) {
     ConfigParseHotkey(L"CTRL+ALT+S", &cfg->hk_screenshot);
     ConfigParseHotkey(L"CTRL+ALT+C", &cfg->hk_camouflage);
     ConfigParseHotkey(L"CTRL+ALT+W", &cfg->hk_repick);
+    ConfigParseHotkey(L"CTRL+ALT+H", &cfg->hk_hide_all);
 }
 
 /* 以 UTF-8 读取整个文本文件，返回 malloc 的宽字符串 */
@@ -281,6 +284,8 @@ static void ApplyKey(Config* cfg, const wchar_t* section, const wchar_t* key, co
     else if (_wcsicmp(key, L"hide_taskbar") == 0) cfg->default_hide_taskbar = ParseInt(value, cfg->default_hide_taskbar);
     else if (_wcsicmp(key, L"block_screenshot") == 0) cfg->default_block_screenshot = ParseInt(value, cfg->default_block_screenshot);
     else if (_wcsicmp(key, L"webview_protect") == 0) cfg->webview_protect = ParseInt(value, cfg->webview_protect);
+    else if (_wcsicmp(key, L"hide_all_screenshot") == 0) cfg->hide_all_screenshot = ParseInt(value, cfg->hide_all_screenshot);
+    else if (_wcsicmp(key, L"hide_all_camouflage") == 0) cfg->hide_all_camouflage = ParseInt(value, cfg->hide_all_camouflage);
     else if (_wcsicmp(key, L"quick") == 0) SetNameList(cfg->quick, &cfg->quick_count, MAX_QUICK, value);
 
     else if (_wcsicmp(key, L"whitelist") == 0) SetWhitelist(cfg, value);
@@ -294,6 +299,7 @@ static void ApplyKey(Config* cfg, const wchar_t* section, const wchar_t* key, co
     else if (_wcsicmp(key, L"screenshot_toggle") == 0) ConfigParseHotkey(value, &cfg->hk_screenshot);
     else if (_wcsicmp(key, L"camouflage_toggle") == 0) ConfigParseHotkey(value, &cfg->hk_camouflage);
     else if (_wcsicmp(key, L"target_repick") == 0) ConfigParseHotkey(value, &cfg->hk_repick);
+    else if (_wcsicmp(key, L"hide_all") == 0) ConfigParseHotkey(value, &cfg->hk_hide_all);
     else LogInfo(L"配置中有未知项：%ls（已忽略）", key);
 }
 
@@ -459,6 +465,8 @@ BOOL ConfigSave(const wchar_t* path, const Config* cfg) {
     SaveInt(h, L"hide_taskbar", cfg->default_hide_taskbar);
     SaveInt(h, L"block_screenshot", cfg->default_block_screenshot);
     SaveInt(h, L"webview_protect", cfg->webview_protect);
+    SaveInt(h, L"hide_all_screenshot", cfg->hide_all_screenshot);
+    SaveInt(h, L"hide_all_camouflage", cfg->hide_all_camouflage);
 
     SaveLine(h, L"[quick]");
     SaveList(h, L"quick", cfg->quick, MAX_QUICK, cfg->quick_count);
@@ -472,6 +480,12 @@ BOOL ConfigSave(const wchar_t* path, const Config* cfg) {
     SaveInt(h, L"tint_enable", cfg->tint_enable);
     SaveInt(h, L"sample_gap", cfg->sample_gap);
     SaveInt(h, L"refresh_ms", cfg->camo_refresh_ms);
+
+    SaveLine(h, L"[hotkeys]");
+    SaveStr(h, L"screenshot_toggle", cfg->hk_screenshot.valid ? cfg->hk_screenshot.raw : L"");
+    SaveStr(h, L"camouflage_toggle", cfg->hk_camouflage.valid ? cfg->hk_camouflage.raw : L"");
+    SaveStr(h, L"target_repick", cfg->hk_repick.valid ? cfg->hk_repick.raw : L"");
+    SaveStr(h, L"hide_all", cfg->hk_hide_all.valid ? cfg->hk_hide_all.raw : L"");
 
     CloseHandle(h);
     return TRUE;
