@@ -14,8 +14,8 @@ void CamoMultiDisable(HWND target);
 /* 某窗口当前是否开启迷彩。 */
 BOOL CamoMultiIsActive(HWND target);
 
-/* 所有着色层同步截图限制开关。 */
-void CamoMultiSetCaptureExcluded(BOOL exclude);
+/* 同步指定目标窗口的着色层截图限制（跟随该窗口自身防截图开关，而非全局配置）。 */
+void CamoMultiSetWindowCaptureExcluded(HWND target, BOOL exclude);
 
 /* 关闭全部（退出时调用）。 */
 void CamoMultiShutdown(void);

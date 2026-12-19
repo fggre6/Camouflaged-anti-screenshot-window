@@ -4,6 +4,8 @@
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <objbase.h>
+#include <shobjidl.h>
 #include <wchar.h>
 #include <stdio.h>
 #include <string>
@@ -181,7 +183,7 @@ static BOOL InjectSetScreenshot(DWORD pid, BOOL disable) {
 }
 
 /* ============ 会话注册表 ============ */
-struct WinEntry { HWND hwnd; std::wstring title; BOOL minimized; BOOL visible; BOOL camo; LONG_PTR origExStyle; };
+struct WinEntry { HWND hwnd; std::wstring title; BOOL minimized; BOOL visible; BOOL camo; };
 struct Session {
     DWORD pid;
     std::wstring name;
@@ -268,7 +270,7 @@ static BOOL CALLBACK EnumWindowsProc(HWND hWnd, LPARAM lp) {
         wchar_t title[512]; GetWindowTextW(hWnd, title, 512);
         WinEntry we; we.hwnd = hWnd; we.title = title;
         we.minimized = IsIconic(hWnd); we.visible = IsWindowVisible(hWnd);
-        we.camo = CamoMultiIsActive(hWnd); we.origExStyle = 0;
+        we.camo = CamoMultiIsActive(hWnd);
         found->windows.push_back(we);
     } else if (ctx->windows) {
         WinEntry we;
@@ -278,7 +280,6 @@ static BOOL CALLBACK EnumWindowsProc(HWND hWnd, LPARAM lp) {
         we.minimized = IsIconic(hWnd);
         we.visible = IsWindowVisible(hWnd);
         we.camo = CamoMultiIsActive(hWnd);
-        we.origExStyle = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
         ctx->windows->push_back(we);
     }
     return TRUE;
@@ -292,16 +293,20 @@ static std::vector<WinEntry> CollectWindows(DWORD pid) {
     return v;
 }
 
-/* 任务栏图标隐藏：样式法（清 WS_EX_APPWINDOW + 加 WS_EX_TOOLWINDOW），同时影响 Alt+Tab */
-static void HideTaskbarForWindow(HWND hWnd, BOOL hide, LONG_PTR origExStyle) {
-    LONG_PTR ex = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
-    LONG_PTR want;
-    if (hide) want = (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
-    else      want = origExStyle ? origExStyle : ((ex & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
-    if (want == ex) return;
-    SetWindowLongPtrW(hWnd, GWL_EXSTYLE, want);
-    SetWindowPos(hWnd, NULL, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+/* 任务栏图标隐藏：用 ITaskbarList::DeleteTab/AddTab 只移除任务栏按钮，不改窗口样式。
+   以前改 WS_EX_TOOLWINDOW / 清 WS_EX_APPWINDOW 有两个副作用（已复现）：
+   1) 最小化时窗口不会真正移出屏幕，而是缩成一个极小标题条卡在屏幕左下角；
+   2) 系统激活时会跳过工具窗口，控制程序最小化后其他普通窗口会盖到被控窗口上面。 */
+static void SetTaskbarButtonVisible(HWND hWnd, BOOL visible) {
+    if (!hWnd || !IsWindow(hWnd)) return;
+    ITaskbarList* tbl = NULL;
+    if (FAILED(CoCreateInstance(CLSID_TaskbarList, NULL, CLSCTX_INPROC_SERVER,
+                                IID_ITaskbarList, (void**)&tbl)) || !tbl) return;
+    if (SUCCEEDED(tbl->HrInit())) {
+        if (visible) tbl->AddTab(hWnd);
+        else         tbl->DeleteTab(hWnd);
+    }
+    tbl->Release();
 }
 
 /* ============ JSON 输出 ============ */
@@ -473,13 +478,22 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         EnumCtx ctx; ZeroMemory(&ctx, sizeof(ctx));
         ctx.collectAll = true; ctx.sessions = &candidates;
         EnumWindows(EnumWindowsProc, (LPARAM)&ctx);
+        // 加锁取一份已注入 PID 快照，避免与后台扫描线程并发读写 g_sessions
+        std::vector<DWORD> injected;
+        {
+            SessLock lk;
+            for (size_t i = 0; i < g_sessions.size(); ++i) injected.push_back(g_sessions[i].pid);
+        }
         std::wstring out = L"{\"event\":\"processList\",\"processes\":[";
         for (size_t i = 0; i < candidates.size(); ++i) {
             if (i) out += L",";
             Session& s = candidates[i];
+            bool isInj = false;
+            for (size_t k = 0; k < injected.size(); ++k)
+                if (injected[k] == s.pid) { isInj = true; break; }
             out += L"{\"pid\":" + std::to_wstring(s.pid);
             out += L",\"name\":\"" + JsonEscape(s.name) + L"\"";
-            out += L",\"injected\":" + std::wstring(FindSession(s.pid) ? L"true" : L"false");
+            out += L",\"injected\":" + std::wstring(isInj ? L"true" : L"false");
             out += L",\"windows\":" + std::to_wstring(s.windows.size()) + L"}";
         }
         out += L"]}";
@@ -492,7 +506,10 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         std::vector<DWORD> pids = GetPids(json);
         for (size_t i = 0; i < pids.size(); ++i) {
             DWORD pid = pids[i];
-            if (FindSession(pid)) continue;   // 已存在
+            {
+                SessLock lk;
+                if (FindSession(pid)) continue;   // 已存在
+            }
             if (!InjectEnsurePid(pid)) {
                 Post(L"{\"event\":\"error\",\"message\":\"注入失败，请检查权限与目标\"}");
                 continue;
@@ -506,10 +523,8 @@ void SessionHandleCommand(const wchar_t* jsonText) {
             s.screenshotOn = InjectSetScreenshot(pid, TRUE);
             s.windows = CollectWindows(pid);
             s.taskbarHidden = TRUE;
-            for (size_t k = 0; k < s.windows.size(); ++k) {
-                s.windows[k].origExStyle = GetWindowLongPtrW(s.windows[k].hwnd, GWL_EXSTYLE);
-                HideTaskbarForWindow(s.windows[k].hwnd, TRUE, s.windows[k].origExStyle);
-            }
+            for (size_t k = 0; k < s.windows.size(); ++k)
+                SetTaskbarButtonVisible(s.windows[k].hwnd, FALSE);
             {
                 SessLock lk;
                 g_sessions.push_back(s);
@@ -573,9 +588,11 @@ void SessionHandleCommand(const wchar_t* jsonText) {
             for (size_t i = 0; i < g_sessions.size(); ++i) {
                 if (g_sessions[i].pid != pid) continue;
                 Session& s = g_sessions[i];
-                if (s.taskbarHidden)
-                    for (size_t k = 0; k < s.windows.size(); ++k)
-                        HideTaskbarForWindow(s.windows[k].hwnd, FALSE, s.windows[k].origExStyle);
+                for (size_t k = 0; k < s.windows.size(); ++k) {
+                    CamoMultiDisable(s.windows[k].hwnd);
+                    if (s.taskbarHidden)
+                        SetTaskbarButtonVisible(s.windows[k].hwnd, TRUE);
+                }
                 if (s.screenshotOn) InjectSetScreenshot(pid, FALSE);
                 g_sessions.erase(g_sessions.begin() + i);
                 LogInfo(L"已移除会话 PID %lu", pid);
@@ -589,15 +606,25 @@ void SessionHandleCommand(const wchar_t* jsonText) {
     if (cmd == L"toggleScreenshot") {
         std::wstring pidsRaw = GetStr(json, L"pid");
         DWORD pid = wcstoul(pidsRaw.c_str(), NULL, 10);
-        Session* s = FindSession(pid);
-        if (!s || !s->injected) {
-            Post(L"{\"event\":\"error\",\"message\":\"会话不存在\"}");
-            return;
+        BOOL want = FALSE;
+        std::vector<HWND> wins;
+        {
+            SessLock lk;
+            Session* s = FindSession(pid);
+            if (!s || !s->injected) {
+                Post(L"{\"event\":\"error\",\"message\":\"会话不存在\"}");
+                return;
+            }
+            want = !s->screenshotOn;
+            for (size_t k = 0; k < s->windows.size(); ++k) wins.push_back(s->windows[k].hwnd);
         }
-        BOOL want = !s->screenshotOn;
         BOOL ok = InjectSetScreenshot(pid, want);
         if (ok) {
-            s->screenshotOn = want;
+            SessLock lk;
+            Session* s = FindSession(pid);
+            if (s) s->screenshotOn = want;
+            for (size_t k = 0; k < wins.size(); ++k)
+                CamoMultiSetWindowCaptureExcluded(wins[k], want ? TRUE : FALSE);
             LogInfo(L"PID %lu 防截图切换为 %ls", pid, want ? L"开" : L"关");
         } else {
             Post(L"{\"event\":\"error\",\"message\":\"切换防截图失败\"}");
@@ -649,11 +676,12 @@ void SessionHandleCommand(const wchar_t* jsonText) {
         BOOL saved = ConfigSave(cfgPath, g_cfg);
         if (!saved) { Post(L"{\"event\":\"error\",\"message\":\"配置写入失败\"}"); return; }
 
-        // 热加载生效：前端窗口与迷彩着色层防截图随开关切换
+        // 热加载生效：前端窗口自身防截图随开关切换。
+        // 迷彩着色层的截图限制属于各自目标窗口，不能跟 webview_protect 绑定：
+        // 它必须在每个会话防截图状态变化时按目标窗口逐个同步（见下方与 toggleScreenshot）。
         GuiSetCaptureExcluded((BOOL)g_cfg->webview_protect);
-        CamoMultiSetCaptureExcluded((BOOL)g_cfg->webview_protect);
 
-        // 对现有会话按新的默认防截图状态刷新
+        // 对现有会话按新的默认防截图状态刷新，并同步其迷彩着色层的捕获排除状态
         {
             SessLock lk;
             for (size_t i = 0; i < g_sessions.size(); ++i) {
@@ -662,6 +690,8 @@ void SessionHandleCommand(const wchar_t* jsonText) {
                 if (s.screenshotOn != want) {
                     if (InjectSetScreenshot(s.pid, want)) s.screenshotOn = want;
                 }
+                for (size_t k = 0; k < s.windows.size(); ++k)
+                    CamoMultiSetWindowCaptureExcluded(s.windows[k].hwnd, s.screenshotOn ? TRUE : FALSE);
             }
         }
         LogInfo(L"配置已保存并热加载：%ls", cfgPath);
@@ -703,6 +733,8 @@ static bool IsInQuickList(const wchar_t* exeLower) {
 }
 
 static DWORD WINAPI ScanThread(LPVOID) {
+    // 本线程会调用 ITaskbarList（COM），需自行初始化
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     DWORD lastPid = 0;
     for (;;) {
         if (WaitForSingleObject(g_scanStop, 500) != WAIT_TIMEOUT) break;
@@ -727,10 +759,8 @@ static DWORD WINAPI ScanThread(LPVOID) {
                          ? InjectSetScreenshot(pid, TRUE) : FALSE;
         s.windows = CollectWindows(pid);
         s.taskbarHidden = (g_cfg && g_cfg->default_hide_taskbar) ? TRUE : FALSE;
-        for (size_t k = 0; k < s.windows.size(); ++k) {
-            s.windows[k].origExStyle = GetWindowLongPtrW(s.windows[k].hwnd, GWL_EXSTYLE);
-            if (s.taskbarHidden) HideTaskbarForWindow(s.windows[k].hwnd, TRUE, s.windows[k].origExStyle);
-        }
+        for (size_t k = 0; k < s.windows.size(); ++k)
+            if (s.taskbarHidden) SetTaskbarButtonVisible(s.windows[k].hwnd, FALSE);
         {
             SessLock lk;
             g_sessions.push_back(s);
@@ -738,14 +768,13 @@ static DWORD WINAPI ScanThread(LPVOID) {
         LogInfo(L"快捷注入已建立会话：%ls（PID %lu）", exe, pid);
         SessionPushSnapshot();   // 内部已加锁；跨线程投递由 GuiPostJson 处理
     }
+    CoUninitialize();
     return 0;
 }
 
 void SessionOnGuiReady(void) {
-    if (g_cfg && g_cfg->webview_protect) {
-        GuiSetCaptureExcluded(TRUE);
-        CamoMultiSetCaptureExcluded(TRUE);
-    }
+    if (g_cfg && g_cfg->webview_protect)
+        GuiSetCaptureExcluded(TRUE);   // 仅前端窗口自身；迷彩着色层按各目标窗口状态单独同步
     Post(ConfigJson());
     SessionPushSnapshot();
 }
@@ -772,7 +801,7 @@ void SessionShutdown(void) {
             Session& s = g_sessions[i];
             if (s.taskbarHidden)
                 for (size_t k = 0; k < s.windows.size(); ++k)
-                    HideTaskbarForWindow(s.windows[k].hwnd, FALSE, s.windows[k].origExStyle);
+                    SetTaskbarButtonVisible(s.windows[k].hwnd, TRUE);
             if (s.screenshotOn) InjectSetScreenshot(s.pid, FALSE);
         }
         g_sessions.clear();

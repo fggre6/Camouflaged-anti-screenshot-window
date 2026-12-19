@@ -48,9 +48,10 @@
         markConnected();
         setOnline(true, '连接正常'); appendLog('[系统] 连接测试通过'); break;
       case 'processList':
+        // 只更新候选进程表；不能覆盖 sessions（候选对象不含 windows/screenshot 等完整字段，
+        // 覆盖会让已注入会话的控制区变空白，直到下一次 sessions 快照才恢复）。
         candidates = d.processes || [];
-        sessions = candidates.filter(function (p) { return p.injected; });
-        renderCandidates(); renderSessions();
+        renderCandidates();
         appendLog('[系统] 扫描到 ' + candidates.length + ' 个候选进程');
         break;
       case 'sessions':
